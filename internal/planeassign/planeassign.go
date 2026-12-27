@@ -5,16 +5,15 @@ package planeassign
 import "strings"
 
 // QwenEmail is the Plane user that runs the current local model
-// (qwen4-35b-a3b on Strata since 2026-12-08). Planned tasks are assigned
+// (mistral-5-nano on Strata since 2026-12-22). Planned tasks are assigned
 // to this user and set Ready.
 const QwenEmail = "jarvis-bot2@nathan.homes"
 
 // DefaultPlannerEmail is the Plane user that plans an epic unless someone
-// picks another planner. It is the local model's member (Nathan,
-// 2026-12-13: the default planning worker is local; it was Opus from
-// 2026-12-12 to then). The settings page (pf-1/pf-3) makes this
+// picks another planner: the big planner that runs in a planning window
+// (specs/planner.md). The settings page (pf-1/pf-3) makes this
 // configurable — the email follows the registry id chosen there.
-const DefaultPlannerEmail = QwenEmail
+const DefaultPlannerEmail = "jarvis-big-brain@nathan.homes"
 
 // user is one Plane member and the registry model that member stands for.
 type user struct {
@@ -23,11 +22,11 @@ type user struct {
 }
 
 // users is the assignee map Nathan set up on the jarvis workspace.
-// jarvis-big-brain is the future MoE planner; that registry entry stays
-// disabled until the model is pulled, so assigning it does not run a job.
+// jarvis-big-brain is the planner; its jobs wait for the planning window.
 var users = []user{
-	{QwenEmail, "qwen4-35b-a3b"},
-	{"jarvis-big-brain@nathan.homes", "qwen3.8-flash-next"},
+	{QwenEmail, "mistral-5-nano"},
+	{QwenEmail, "qwen4-35b-a3b"}, // the old id, an alias of the brain (config/models.yaml)
+	{DefaultPlannerEmail, "deepseek-v4.1-flash-1214-q2"},
 	{"fable-bot@nathan.homes", "claude-fable-5-1"},
 	{"sonnet-bot@nathan.homes", "claude-sonnet-5-5"},
 	{"haiku-bot@nathan.homes", "claude-haiku-5-5"},

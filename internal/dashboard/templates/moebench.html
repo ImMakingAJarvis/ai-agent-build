@@ -47,17 +47,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MoE benchmarks · Jarvis dashboard</title>
+<title>Benchmarks · Jarvis dashboard</title>
 <style>
 :root {
-  --bg: #0d0d0d;
-  --surface-1: #1a1a19;
-  --text-primary: #f0efec;
-  --text-secondary: #c3c2b7;
-  --muted: #898781;
-  --gridline: #2c2c2a;
-  --baseline: #383835;
-  --series-1: #3987e5;
+  --bg: #0b0a10;
+  --surface-1: #16131f;
+  --text-primary: #f1eff7;
+  --text-secondary: #c6c0d6;
+  --muted: #958dab;
+  --gridline: #2a2439;
+  --baseline: #40365a;
+  --series-1: #a78bfa;
+  --accent-2: #c026d3; /* the far end of the accent gradient */
+  --accent: #7c3aed; /* fills under white text; series-1 is for text and lines */
   --series-2: #d95926;
   --series-3: #199e70;
   --good: #0ca30c;
@@ -65,9 +67,9 @@
   --critical: #d03b3b;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
+html { background: radial-gradient(1000px 480px at 20% 0, rgba(124,58,237,.34), transparent 70%) no-repeat, radial-gradient(900px 420px at 85% 60px, rgba(192,38,211,.2), transparent 70%) no-repeat, var(--bg); }
 body {
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-  background: var(--bg);
   color: var(--text-primary);
   line-height: 1.5;
   max-width: 1060px;
@@ -76,7 +78,7 @@ body {
 }
 .back { display: inline-block; margin-bottom: 14px; color: var(--series-1); text-decoration: none; font-size: .85rem; }
 .back:hover { text-decoration: underline; }
-h1 { font-size: 1.5rem; letter-spacing: -0.01em; }
+h1 { font-size: 2rem; line-height: 1.25; letter-spacing: -0.02em; margin-top: 18px; width: fit-content; background: linear-gradient(90deg, #c4b5fd, #f0abfc); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .subtitle { color: var(--muted); font-size: .85rem; margin: 4px 0 22px; }
 .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 28px; }
 .tile { background: var(--surface-1); border: 1px solid var(--gridline); border-radius: 10px; padding: 14px 16px; }
@@ -89,7 +91,7 @@ h1 { font-size: 1.5rem; letter-spacing: -0.01em; }
 .kv { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 28px; background: var(--surface-1); border: 1px solid var(--gridline); border-radius: 10px; padding: 14px 16px; margin-top: 12px; }
 .kv-row { display: flex; gap: 10px; font-size: .82rem; }
 .kv-k { color: var(--muted); min-width: 130px; }
-.kv-v { color: var(--text-primary); }
+.kv-v { color: var(--text-primary); min-width: 0; overflow-wrap: anywhere; }
 .model-name { font-size: .95rem; font-weight: 650; margin-top: 14px; }
 .model-meta { color: var(--muted); font-size: .8rem; margin: 2px 0 0; }
 .prose { color: var(--text-secondary); font-size: .83rem; margin: 10px 0; }
@@ -109,6 +111,12 @@ table.dtable { width: 100%; border-collapse: collapse; font-size: .82rem; }
 .chip.good { color: var(--good); background: rgba(12,163,12,.12); box-shadow: inset 0 0 0 1px rgba(12,163,12,.45); }
 .chip.warn { color: var(--warning); background: rgba(250,178,25,.1); box-shadow: inset 0 0 0 1px rgba(250,178,25,.4); }
 .chip.crit { color: var(--critical); background: rgba(208,59,59,.12); box-shadow: inset 0 0 0 1px rgba(208,59,59,.45); }
+.bench-box { background: var(--surface-1); border: 1px solid var(--gridline); border-radius: 10px; padding: 14px 16px; margin: 14px 0; }
+.bench-box .h3 { margin-top: 0; }
+.btn { background: linear-gradient(90deg, var(--accent), var(--accent-2)); color: #fff; border: 0; border-radius: 6px; padding: 6px 16px; font-size: .8rem; font-weight: 650; cursor: pointer; margin-top: 10px; }
+.btn:hover { filter: brightness(1.12); }
+.btn-sm { padding: 3px 10px; font-size: .72rem; margin-top: 0; background: var(--surface-1); color: var(--text-secondary); box-shadow: inset 0 0 0 1px var(--baseline); }
+.btn-sm:hover { color: var(--text-primary); }
 .chart { background: var(--surface-1); border: 1px solid var(--gridline); border-radius: 10px; padding: 16px 18px 14px; margin: 14px 0; }
 .chart-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
 .chart-title { font-size: .85rem; font-weight: 600; }
@@ -144,7 +152,7 @@ table.dtable { width: 100%; border-collapse: collapse; font-size: .82rem; }
 .sources li { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .72rem; }
 @media (max-width: 720px) {
   .tiles { grid-template-columns: 1fr 1fr; }
-  .kv { grid-template-columns: 1fr; }
+  .kv { grid-template-columns: minmax(0, 1fr); }
   .bar-row { grid-template-columns: 110px 1fr 70px; }
   .bar-label { font-size: .72rem; }
 }
@@ -152,7 +160,13 @@ table.dtable { width: 100%; border-collapse: collapse; font-size: .82rem; }
 </head>
 <body>
 {{template "topnav"}}
-<h1>MoE benchmarks</h1>
+<h1>Benchmarks</h1>
+<p class="subtitle">Run benchmarks on the RTX 4090 and compare the results. The MoE report from 2026-11-18 is below.</p>
+{{template "benchrun-section" .Bench}}
+{{template "mockups-section"}}
+{{template "models-section"}}
+
+<h2 class="section-title">MoE report</h2>
 <p class="subtitle">Every MoE benchmark run on this machine &middot; RTX 4090 (24.5 GB VRAM) &middot; Ollama 0.40.7 + FreeToken 0.2.1 &middot; static report as of 2026-11-18, live bench-worker runs below</p>
 
 <div class="tiles">
@@ -185,13 +199,6 @@ table.dtable { width: 100%; border-collapse: collapse; font-size: .82rem; }
 {{else}}
 <p class="empty">No bench.run results yet. Queue one: <code>jarvis-mq submit bench.run --input model=llama3.2:1b --input location=igpu --reply-to flow.&lt;job&gt; --corr b1</code></p>
 {{end}}
-<script>
-// Instants arrive in UTC; show them in the viewer's timezone.
-document.querySelectorAll('time[data-at]').forEach(function (el) {
-  var d = new Date(el.getAttribute('data-at'));
-  if (!isNaN(d)) el.textContent = d.toLocaleString();
-});
-</script>
 </section>
 
 <section class="section">
@@ -255,6 +262,16 @@ document.querySelectorAll('time[data-at]').forEach(function (el) {
 <h3 class="h3">Sweep points</h3>
 {{range .Glm.Points}}{{template "moe-point" .}}{{end}}
 </section>
+
+<script>
+// Instants arrive in UTC; show them in the viewer's timezone. At the end of
+// the body so every section's <time data-at> is parsed before the sweep runs.
+document.querySelectorAll('time[data-at]').forEach(function (el) {
+  var d = new Date(el.getAttribute('data-at'));
+  if (!isNaN(d)) el.textContent = d.toLocaleString();
+});
+
+</script>
 
 <footer class="footer">
 <p>Data transcribed from the docs below, as of 2026-11-18.</p>

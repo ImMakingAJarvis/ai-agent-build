@@ -1,0 +1,29 @@
+# Model downloads from Hugging Face, no model in the loop (specs/jarvis-modelfetch.md).
+[Unit]
+Description=Jarvis model downloader (Hugging Face to the model drive)
+After=network-online.target
+Wants=network-online.target
+# Without the drive the files would land on the nearly full root disk.
+RequiresMountsFor=/mnt/data2t
+ConditionPathIsMountPoint=/mnt/data2t
+ConditionPathExists=!/var/lib/jarvis/modelfetch.disabled
+
+[Service]
+Type=simple
+User=agent
+Group=agent
+Environment=PYTHONUNBUFFERED=1
+# Optional HF_TOKEN=... for gated models.
+EnvironmentFile=-/home/agent/.config/jarvis/modelfetch.env
+ExecStart=/usr/local/bin/jarvis-modelfetch serve
+Nice=10
+IOSchedulingClass=idle
+TimeoutStopSec=45
+Restart=always
+RestartSec=10
+StandardOutput=append:/home/agent/.local/state/jarvis/modelfetch.log
+StandardError=append:/home/agent/.local/state/jarvis/modelfetch.log
+SyslogIdentifier=jarvis-modelfetch
+
+[Install]
+WantedBy=multi-user.target

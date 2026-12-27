@@ -104,6 +104,52 @@ class BenchrunTest(unittest.TestCase):
         self.assertEqual(self.calls(), ["in"])
         self.assertEqual(self.runs()[0]["status"], "failed")
 
+    def test_result_json_written_on_finish(self):
+        self.recipe("a", 'echo \'{"name":"write","value":5,"unit":"tok/s"}\' > "$RUN_DIR/metrics.jsonl"')
+        self.recipe("bad", "exit 3")
+        self.b.main(["submit", "a", "bad"])
+        self.b.main(["serve", "--once"])
+        runs = self.root / "data" / "runs"
+        done = json.loads((runs / "00001-a" / "result.json").read_text())
+        failed = json.loads((runs / "00002-bad" / "result.json").read_text())
+        self.assertEqual(done["id"], 1)
+        self.assertEqual(done["recipe"], "a")
+        self.assertEqual(done["status"], "done")
+        self.assertEqual(done["error"], "")
+        self.assertEqual(done["metrics"], [{"name": "write", "value": 5, "unit": "tok/s"}])
+        # finished_at is RFC3339 with an offset.
+        self.assertRegex(done["finished_at"],
+                         r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}([+-]\d{2}:\d{2}|Z)$")
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("exit 3", failed["error"])
+        self.assertEqual(failed["metrics"], [])
+        # The dashboard reads only result.json; the temp file must be gone.
+        self.assertFalse((runs / "00001-a" / "result.json.tmp").exists())
+
+    def test_dashboard_view_stays_live_during_a_window(self):
+        """While a run is in flight queue.json is refreshed and says running,
+        a cancel for a queued run takes effect, and a submit waits."""
+        data = self.root / "data"
+        # Run a waits for the cancel of b to reach queue.json, so a snapshot
+        # that is not refreshed mid-window fails the run.
+        self.recipe("a", f"""
+            mkdir -p {data}/requests
+            echo '{{"action":"submit","recipes":["c"]}}' > {data}/requests/1.json
+            echo '{{"action":"cancel","id":2}}' > {data}/requests/2.json
+            for i in $(seq 100); do
+              if grep -q cancelled {data}/queue.json && grep -q running {data}/queue.json
+              then test -f {data}/requests/1.json; exit $?; fi
+              sleep 0.1
+            done
+            exit 9""")
+        self.recipe("b", "true")
+        self.recipe("c", "true")
+        self.b.main(["submit", "a", "b"])
+        self.b.main(["serve", "--once"])
+        self.assertEqual([(r["recipe"], r["status"], r["error"]) for r in self.runs()],
+                         [("a", "done", None), ("b", "cancelled", None)])
+        self.assertEqual(self.calls(), ["out", "in"])
+
     def test_unknown_recipe_queues_nothing(self):
         self.recipe("a", "true")
         with self.assertRaises(SystemExit):

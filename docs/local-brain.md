@@ -1,5 +1,9 @@
 # Local brain (stage 2)
 
+> Since 2026-12-22 the brain is Mistral 5 Nano (Compact) on Strata 0.2.37, one
+> request at a time, pictures off. Current facts: `specs/engine.md`. The Qwen4
+> details below describe the rollback.
+
 ## What was installed
 - **Ollama 0.40.7** via `scripts/install_ollama.sh` — **disabled** (superseded by the engine container — Strata since 2026-12-08; both want `localhost:11434`; kept as a host rollback option, docs/services.md). Its systemd drop-in `/etc/systemd/system/ollama.service.d/jarvis.conf` (`OLLAMA_KEEP_ALIVE=-1`, `OLLAMA_FLASH_ATTENTION=1`) is inert while Ollama is off.
 - **Strata server** (docker compose service `engine`, container `jarvis-engine`) runs the brain since the 2026-12-08 cutover (`scripts/engine_cutover`): image `ghcr.io/niko1221/strata:0.2.29-cuda13`, model `qwen4-35b-a3b-ud-iq4_xs` from the on-disk store `/mnt/ssd1t/strata-brain`, published on `127.0.0.1:11434` (container port 8080), 256K context, q4_0 KV cache, MTP drafting, vision on (GPU; the brain reads images — `specs/engine.md`). `/v1/*` and `/metrics` require `Authorization: Bearer $(cat /var/lib/jarvis/engine/strata-api-key)`; `/health` is keyless. The previous llama.cpp server (GGUF at `/opt/jarvis-engine/models/jarvis-brain.gguf`) is the rollback path — that GGUF stays in place. This is the **only brain deployment** — the old host `jarvis-engine` systemd unit was removed 2026-11-06 (PR #184). Canonical facts: `docs/engine-choice.md` and `specs/engine.md`; live state: `jarvis-stack-status`.

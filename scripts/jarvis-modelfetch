@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+"""jarvis-modelfetch — download GGUF models from Hugging Face, no model in the loop.
+
+    jarvis-modelfetch serve [--once]        (jarvis-modelfetch.service)
+    jarvis-modelfetch list
+
+The dashboard writes DATA/requests/*.json; this service downloads one request
+at a time into STORE/library/<org>/<repo>/, resumes after a restart, checks
+every sha256, and publishes DATA/library.json: the downloads and every model
+file found on the drives, with its path. Spec: specs/jarvis-modelfetch.md.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+HOME = Path.home()
+DATA = Path(os.environ.get("MODELFETCH_DATA", HOME / ".local/share/jarvis/modelfetch"))
+# The model storage drive (owner, 2026-12-16).
+STORE = Path(os.environ.get("MODELFETCH_STORE", "/mnt/data2t/models"))
+# Where models already live besides STORE; read only, for the list.
+SCAN = [Path(p) for p in os.environ.get(
+    "MODELFETCH_SCAN",
+    "/mnt/ssd1t:/opt/jarvis-engine/models:/opt/jarvis-igpu/models:/opt/jarvis-llm-small/models"
+).split(":") if p]
+HF = os.environ.get("MODELFETCH_HF_URL", "https://huggingface.co").rstrip("/")
+KEEP_FREE = int(float(os.environ.get("MODELFETCH_KEEP_FREE_GB", "100")) * 1e9)
+POLL_S = float(os.environ.get("MODELFETCH_POLL_S", "2"))
+SCAN_S = 600
+RETRIES = 10            # in a row, without a byte of progress
+CHUNK = 4 << 20
+KEEP_ENDED = 20         # finished downloads kept in the list
+
+NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._+\-]*")
+SPLIT = re.compile(r"-(\d{5})-of-(\d{5})\.(gguf|safetensors)$")
+
+stopping = threading.Event()
+
+
+class Failed(Exception):
+    """A download that will not work by trying again."""
+
+
+class Cancelled(Exception):
+    pass
+
+
+def log(msg):
+    print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
+
+
+def write_json(path, obj):
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(obj, indent=2) + "\n")
+    tmp.replace(path)
+
+
+def hf_open(path, headers=None):
+    req = urllib.request.Request(HF + path, headers={"User-Agent": "modelfetch/1", **(headers or {})})
+    token = os.environ.get("HF_TOKEN")
+    if token:  # unredirected: the token must not follow to the CDN host
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
+    return urllib.request.urlopen(req, timeout=60)
+
+
+def check_repo(repo):
+    parts = repo.split("/") if isinstance(repo, str) else []
+    if len(parts) != 2 or not all(NAME.fullmatch(p) for p in parts):
+        raise Failed(f"bad repository name {repo!r}")
+    return repo
+
+
+def check_file(name):
+    """GGUF only, and nothing that could leave the repository's directory."""
+    if not isinstance(name, str) or not name.endswith(".gguf") \
+            or not all(NAME.fullmatch(p) for p in name.split("/")):
+        raise Failed(f"not a GGUF file name: {name!r}")
+    return name
+
+
+def lookup(repo, names):
+    """Ask Hugging Face for the revision, and each file's size and sha256."""
+    try:
+        with hf_open(f"/api/models/{repo}?blobs=true") as r:
+            info = json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403, 404):
+            raise Failed(f"Hugging Face has no public repository {repo} (HTTP {e.code})") from e
+        raise
+    known = {s["rfilename"]: s for s in info.get("siblings", [])}
+    files = []
+    for n in names:
+        lfs = known.get(n, {}).get("lfs") or {}
+        if not lfs.get("sha256"):
+            raise Failed(f"{repo} has no file {n} with a checksum")
+        files.append({"name": n, "size": int(lfs["size"]), "sha256": lfs["sha256"]})
+    return info["sha"], files
+
+
+class Fetcher:
+    def __init__(self):
+        for d in (DATA / "requests/rejected", STORE / "library"):
+            d.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.RLock()
+        self.path = DATA / "downloads.json"
+        try:
+            self.downloads = json.loads(self.path.read_text())
+        except FileNotFoundError:
+            self.downloads = []
+        for d in self.downloads:  # the service stopped mid-download: resume it
+            if d["state"] in ("downloading", "checking"):
+                d["state"] = "queued"
+        self.thread = None
+        self.cancel = threading.Event()
+        self.models, self.scanned, self.scanner = [], 0, None
+
+    def save(self):
+        with self.lock:
+            ended = [d["id"] for d in self.downloads if d["state"] in ("done", "failed", "cancelled")]
+            drop = set(ended[:-KEEP_ENDED])
+            self.downloads = [d for d in self.downloads if d["id"] not in drop]
+            write_json(self.path, self.downloads)
+
+    def dir_of(self, d):
+        return STORE / "library" / d["repo"]
+
+    # ---- requests ----
+    def ingest(self):
+        for path in sorted((DATA / "requests").glob("*.json")):
+            try:
+                if path.stat().st_size > 65536:
+                    raise Failed("file too large")
+                req = json.loads(path.read_text())
+                action = req.get("action") if isinstance(req, dict) else None
+                if action == "download":
+                    self.add(req)
+                elif action == "cancel":
+                    self.stop(req.get("id"))
+                else:
+                    raise Failed(f"unknown action {action!r}")
+                path.unlink()
+            except (Failed, ValueError) as e:
+                bad = DATA / "requests/rejected" / path.name
+                path.replace(bad)
+                bad.with_name(bad.name + ".reason").write_text(str(e))
+                log(f"refused {path.name}: {e}")
+
+    def add(self, req):
+        repo, names = check_repo(req.get("repo")), req.get("files")
+        if not isinstance(names, list) or not 1 <= len(names) <= 200:
+            raise Failed("files must be a list of 1-200 names")
+        names = [check_file(n) for n in names]
+        with self.lock:
+            for d in self.downloads:
+                if d["repo"] == repo and d["names"] == names and d["state"] in ("queued", "downloading", "checking"):
+                    return  # already on its way
+            self.downloads.append({
+                "id": max([d["id"] for d in self.downloads], default=0) + 1,
+                "repo": repo, "names": names, "state": "queued", "error": "",
+                "done_bytes": 0, "total_bytes": 0, "queued_at": time.time(),
+                "finished_at": 0, "path": ""})
+            self.save()
+
+    def stop(self, id_):
+        with self.lock:
+            for d in self.downloads:
+                if d["id"] != id_:
+                    continue
+                if d["state"] == "queued":
+                    self.drop_parts(d)
+                    self.end(d, "cancelled")
+                elif d["state"] in ("downloading", "checking"):
+                    self.cancel.set()
+
+    def drop_parts(self, d):
+        for n in d["names"]:
+            (self.dir_of(d) / (n + ".part")).unlink(missing_ok=True)
+
+    def end(self, d, state, error=""):
+        with self.lock:
+            d.update(state=state, error=error, finished_at=time.time())
+            self.save()
+        self.scanned = 0  # look at the drives again
+        log(f"#{d['id']} {d['repo']} {state} {error}")
+
+    # ---- downloading ----
+    def start_next(self):
+        if self.thread and self.thread.is_alive():
+            return
+        with self.lock:
+            d = next((d for d in self.downloads if d["state"] == "queued"), None)
+            if d is None:
+                return
+            d["state"] = "downloading"
+            self.cancel.clear()
+        self.thread = threading.Thread(target=self.run, args=(d,), daemon=True)
+        self.thread.start()
+
+    def run(self, d):
+        try:
+            self.fetch(d)
+        except Cancelled:
+            if stopping.is_set():
+                return  # downloads.json still says downloading: resumed on start
+            self.drop_parts(d)
+            self.end(d, "cancelled")
+        except Exception as e:  # noqa: BLE001 — any error is this download's
+            self.end(d, "failed", str(e) or type(e).__name__)
+        else:
+            self.end(d, "done")
+
+    def fetch(self, d):
+        rev, files = self.retry(lambda: lookup(d["repo"], d["names"]))
+        root = self.dir_of(d)
+        d["total_bytes"] = sum(f["size"] for f in files)
+        d["path"] = str(root / files[0]["name"])
+        have = 0
+        for f in files:
+            for p in (root / f["name"], root / (f["name"] + ".part")):
+                if p.exists():
+                    have += min(p.stat().st_size, f["size"])
+                    break
+        need, free = d["total_bytes"] - have, shutil.disk_usage(STORE).free
+        if need > 0 and free - need < KEEP_FREE:
+            raise Failed(f"not enough room: needs {need / 1e9:.1f} GB, {free / 1e9:.1f} GB is free "
+                         f"and {KEEP_FREE / 1e9:.0f} GB stays free")
+        self.save()
+        base = 0
+        for f in files:
+            self.fetch_file(d, rev, f, root / f["name"], base)
+            base += f["size"]
+            d["done_bytes"] = base
+        write_json(root / (files[0]["name"] + ".source.json"),
+                   {"repo": d["repo"], "revision": rev, "files": files, "fetched_at": time.time()})
+
+    def check(self):
+        if stopping.is_set() or self.cancel.is_set():
+            raise Cancelled
+
+    def retry(self, fn, progressed=lambda: None):
+        """Run fn, waiting and trying again on network errors."""
+        fails, last = 0, progressed()
+        while True:
+            self.check()
+            try:
+                return fn()
+            except (OSError, ValueError) as e:  # URLError is an OSError
+                if isinstance(e, urllib.error.HTTPError) and e.code in (401, 403, 404):
+                    raise Failed(f"Hugging Face refused the file (HTTP {e.code}); a gated model "
+                                 "needs its licence accepted and HF_TOKEN set") from e
+                if getattr(e, "errno", None) in (28, 13, 30):
+                    raise Failed(str(e)) from e  # full, denied or read-only drive
+                fails = 0 if progressed() != last else fails + 1
+                last = progressed()
+                if fails >= RETRIES:
+                    raise Failed(f"gave up after {RETRIES} tries: {e}") from e
+                log(f"retrying: {e}")
+                if stopping.wait(min(60, POLL_S * 2 ** fails)):
+                    raise Cancelled from e
+
+    def fetch_file(self, d, rev, f, dest, base):
+        if dest.exists() and dest.stat().st_size == f["size"]:
+            return  # only a checked file ever gets its final name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        part = dest.with_name(dest.name + ".part")
+        sha = hashlib.sha256()
+        if part.exists() and part.stat().st_size > f["size"]:
+            part.unlink()
+        if part.exists():
+            d["state"] = "checking"
+            with open(part, "rb") as r:
+                while chunk := r.read(CHUNK):
+                    self.check()
+                    sha.update(chunk)
+                    d["done_bytes"] = base + r.tell()
+        d["state"] = "downloading"
+        url = f"/{d['repo']}/resolve/{rev}/{urllib.parse.quote(f['name'])}"
+
+        def pull():
+            at = part.stat().st_size if part.exists() else 0
+            d["done_bytes"] = base + at
+            if at == f["size"]:
+                return
+            with hf_open(url, {"Range": f"bytes={at}-"} if at else {}) as r, open(part, "ab") as w:
+                if at and r.status != 206:
+                    raise Failed("the server cannot resume this file; cancel it and start again")
+                while chunk := r.read(CHUNK):
+                    self.check()
+                    w.write(chunk)
+                    sha.update(chunk)
+                    at += len(chunk)
+                    d["done_bytes"] = base + at
+                    if at > f["size"]:
+                        raise Failed(f"{f['name']} is longer than Hugging Face says")
+            if at < f["size"]:
+                raise OSError(f"connection closed at {at} of {f['size']} bytes")
+
+        self.retry(pull, lambda: d["done_bytes"])
+        if sha.hexdigest() != f["sha256"]:
+            part.unlink()
+            raise Failed(f"{f['name']}: wrong checksum, the file was deleted")
+        part.replace(dest)
+
+    # ---- what is on the drives ----
+    def scan(self):
+        # Stamped first: a download that ends during the walk asks for another.
+        self.scanned = time.time()
+        out, seen = [], set()
+        for root in [STORE, *SCAN]:
+            for at, dirs, names in os.walk(root, onerror=lambda e: None):
+                dirs[:] = [x for x in dirs if not x.startswith(".") and x != "lost+found"]
+                here, groups = Path(at), {}
+                for n in names:
+                    if not n.endswith((".gguf", ".safetensors")):
+                        continue
+                    m = SPLIT.search(n)
+                    groups.setdefault(n[:m.start()] + "." + m[3] if m else n, []).append(n)
+                for label, parts in groups.items():
+                    try:
+                        first = here / sorted(parts)[0]
+                        stats = [(here / p).stat() for p in parts]
+                    except OSError:
+                        continue  # a dangling link, or gone since
+                    if first.resolve() in seen:
+                        continue
+                    seen.add(first.resolve())
+                    repo = ""
+                    try:
+                        src = json.loads((here / (first.name + ".source.json")).read_text())
+                        repo = str(src["repo"])
+                    except (OSError, ValueError, KeyError, TypeError):
+                        pass
+                    out.append({"name": label, "path": str(first), "files": len(parts),
+                                "size": sum(s.st_size for s in stats), "repo": repo,
+                                "modified": max(s.st_mtime for s in stats)})
+        self.models = sorted(out, key=lambda m: -m["modified"])
+
+    def publish(self):
+        with self.lock:
+            downloads = [dict(d) for d in reversed(self.downloads)]
+        write_json(DATA / "library.json", {
+            "updated": time.time(), "store": str(STORE / "library"),
+            "free_bytes": shutil.disk_usage(STORE).free, "keep_free_bytes": KEEP_FREE,
+            "downloads": downloads, "models": self.models})
+
+    def tick(self):
+        self.ingest()
+        self.start_next()
+        # In its own thread: a slow drive must not make the service look down.
+        if time.time() - self.scanned > SCAN_S and not (self.scanner and self.scanner.is_alive()):
+            self.scanner = threading.Thread(target=self.scan, daemon=True)
+            self.scanner.start()
+        self.publish()
+
+
+def serve(once):
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stopping.set())
+    f = Fetcher()
+    while not stopping.is_set():
+        try:
+            f.tick()
+        except OSError as e:
+            log(f"tick failed: {e}")
+        if once:  # drain what was asked, for tests and by-hand use
+            while f.thread and f.thread.is_alive() or any(d["state"] == "queued" for d in f.downloads):
+                f.tick()
+                time.sleep(POLL_S)
+            f.scanner.join()
+            f.scan()
+            f.publish()
+            return
+        stopping.wait(POLL_S)
+    if f.thread:
+        f.thread.join(30)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="jarvis-modelfetch")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("serve").add_argument("--once", action="store_true")
+    sub.add_parser("list")
+    a = ap.parse_args(argv)
+    if a.cmd == "serve":
+        return serve(a.once)
+    try:
+        lib = json.loads((DATA / "library.json").read_text())
+    except OSError as e:
+        sys.exit(f"nothing published yet: {e}")
+    for m in lib["models"]:
+        print(f"{m['size'] / 1e9:8.1f} GB  {m['path']}")
+
+
+if __name__ == "__main__":
+    main()

@@ -151,6 +151,13 @@ func (j *journaledSwap) OpenVoice(ctx context.Context, reason, engine string, ma
 	return err
 }
 
+func (j *journaledSwap) OpenPlanning(ctx context.Context, reason string, maintain time.Duration) error {
+	j.begin("out --planning", reason)
+	err := j.inner.OpenPlanning(ctx, reason, maintain)
+	j.end(ctx, err)
+	return err
+}
+
 func (j *journaledSwap) Close(ctx context.Context, reason string) error {
 	j.begin("in", reason)
 	err := j.inner.Close(ctx, reason)

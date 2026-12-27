@@ -19,14 +19,17 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 HOME = Path.home()
 STATE = HOME / ".local/state/jarvis"
 DATA = Path(os.environ.get("BENCHRUN_DATA", HOME / ".local/share/jarvis/benchmarks"))
-# Recipes come from the deploy tree — the detached origin/main checkout that
-# jarvis-repo-refresh moves forward. Not the working checkout: that one sits on
-# whatever feature branch a job left it on and has no bench/ at all.
+# The deploy tree, not the agent's working checkout: that one sits on whatever
+# feature branch the last job left, so `recipes`/`submit` from a shell found no
+# bench/recipes at all (2026-12-21: the checkout was on phase-reel-web and
+# `jarvis-benchrun recipes` printed nothing). The unit sets BENCHRUN_REPO too;
+# this is the default for everything run by hand.
 REPO = Path(os.environ.get("BENCHRUN_REPO", "/home/agent/deploy/ai-agent-build"))
 # The marker jarvis-jobs and resourced read: fresh = a benchmark wants the 4090.
 HOLD = Path(os.environ.get("BENCHRUN_HOLD_FILE", STATE / "bench-hold"))
@@ -66,6 +69,9 @@ CREATE TABLE IF NOT EXISTS metrics (
 """
 
 stopping = threading.Event()
+# The main loop and the Publisher thread both write queue.json and read
+# requests/; one at a time.
+spool_lock = threading.RLock()
 
 
 def log(msg):
@@ -137,6 +143,40 @@ class Hold:
         HOLD.unlink(missing_ok=True)
 
 
+class Publisher:
+    """Keeps the dashboard's view live while the main loop is busy.
+
+    The main loop sits inside session() for a whole window (hours) and sleeps
+    RETRY_S after one that would not open. queue.json would go stale — the page
+    then reports a dead service — and a cancel would wait for the window to
+    end, by which time the run it names has run. This thread rewrites the
+    snapshot and applies cancels; submits stay the main loop's, because a run
+    that joined an open window would skip its preflight and overrun the
+    watchdog deadline that window was opened with."""
+
+    def __enter__(self):
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._beat, daemon=True)
+        self.thread.start()
+        return self
+
+    def _beat(self):
+        db = None
+        while not self.done.wait(min(15, POLL_S * 3)):
+            try:
+                db = db or connect()  # sqlite connections are per thread
+                ingest_requests(db, cancels_only=True)
+                write_queue_snapshot(db)
+            except (OSError, sqlite3.Error) as e:
+                log(f"snapshot refresh failed: {e}")
+        if db:
+            db.close()
+
+    def __exit__(self, *exc):
+        self.done.set()
+        self.thread.join()
+
+
 def swap(*args):
     return subprocess.run(["jarvis-swap", *args], check=False).returncode == 0
 
@@ -165,6 +205,24 @@ def kill_group(proc):
             continue
 
 
+def kill_stragglers(pgid):
+    """End what a finished command left in its process group. A server it
+    forgot keeps the 4090, and `jarvis-swap in` then cannot load the brain
+    (2026-12-22, run 13)."""
+    for sig, grace in ((signal.SIGTERM, 20), (signal.SIGKILL, 10)):
+        try:
+            os.killpg(pgid, sig)
+        except ProcessLookupError:
+            return
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.2)
+
+
 def run_cmd(cmd, env, logfile, timeout_s, watch_window):
     """Run cmd to completion. Returns None on success, else why it failed."""
     with open(logfile, "ab") as out:
@@ -174,6 +232,7 @@ def run_cmd(cmd, env, logfile, timeout_s, watch_window):
         while True:
             try:
                 rc = proc.wait(timeout=min(POLL_S, 2))
+                kill_stragglers(proc.pid)
                 return None if rc == 0 else f"exit {rc} (see {logfile})"
             except subprocess.TimeoutExpired:
                 pass
@@ -214,9 +273,58 @@ def ingest(db, run_id, run_dir):
     return n
 
 
-def finish(db, run_id, status, error=None):
+def write_result(db, run, status, error=None):
+    """$DATA/runs/<id>-<recipe>/result.json — the finished-run record the
+    dashboard's /benchmarks page lists (internal/dashboard/benchrunresults.go).
+    Written atomically so the page never reads a half file."""
+    d = run_dir_for(run)
+    metrics = [dict(m) for m in db.execute(
+        "SELECT name, value, unit FROM metrics WHERE run_id=?", (run["id"],))]
+    result = {
+        "id": run["id"],
+        "recipe": run["recipe"],
+        "status": status,
+        "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "error": error or "",
+        "metrics": metrics,
+    }
+    tmp = d / "result.json.tmp"
+    tmp.write_text(json.dumps(result, indent=2) + "\n")
+    tmp.replace(d / "result.json")
+
+
+def write_queue_snapshot(db):
+    """DATA/queue.json — the dashboard reads it."""
+    with spool_lock:  # around the query too, so an older read never lands last
+        runs = db.execute("""
+            SELECT * FROM runs
+            WHERE status IN ('queued', 'running')
+               OR id IN (SELECT id FROM runs ORDER BY id DESC LIMIT 30)
+            ORDER BY id DESC
+        """).fetchall()
+
+        snapshot = {
+            "updated": time.time(),
+            "service": "up",
+            "runs": [dict(r) for r in runs]
+        }
+
+        tmp = DATA / "queue.json.tmp"
+        tmp.write_text(json.dumps(snapshot, indent=2))
+        tmp.replace(DATA / "queue.json")
+
+
+def finish(db, run, status, error=None):
     db.execute("UPDATE runs SET status=?, error=?, finished_at=? WHERE id=?",
-               (status, error, time.time(), run_id))
+               (status, error, time.time(), run["id"]))
+    try:
+        write_result(db, run, status, error)
+    except OSError as e:
+        log(f"result.json for #{run['id']} not written: {e}")
+    try:
+        write_queue_snapshot(db)
+    except OSError as e:
+        log(f"queue.json not written: {e}")
 
 
 def queued(db):
@@ -247,7 +355,7 @@ def preflight(db):
         if why == "stopped":
             return 0
         if why:
-            finish(db, run["id"], "failed", f"preflight: {why}")
+            finish(db, run, "failed", f"preflight: {why}")
             notify(f"benchmark #{run['id']} {run['recipe']}: preflight failed "
                    f"({why}). The brain was not touched.")
         else:
@@ -278,7 +386,7 @@ def run_one(db, run, swap_out_s):
                    ("preempted; will rerun", run["id"]))
         db.execute("DELETE FROM metrics WHERE run_id=?", (run["id"],))
     else:
-        finish(db, run["id"], "failed" if why else "done", why)
+        finish(db, run, "failed" if why else "done", why)
     notify(f"benchmark #{run['id']} {run['recipe']}: {why or 'done'}, {n} numbers. "
            f"jarvis-benchrun show {run['id']}")
     return why
@@ -326,7 +434,7 @@ def session(db):
 def recover(db):
     """After a crash or reboot: close our window, fail what was mid-run."""
     for run in db.execute("SELECT * FROM runs WHERE status='running'").fetchall():
-        finish(db, run["id"], "failed", "interrupted: the service restarted mid-run")
+        finish(db, run, "failed", "interrupted: the service restarted mid-run")
         try:
             recipe = load_recipe(run["recipe"])
             if recipe.get("cleanup"):
@@ -339,15 +447,135 @@ def recover(db):
     HOLD.unlink(missing_ok=True)
 
 
+def write_recipes_snapshot(db):
+    """DATA/recipes.json — the dashboard reads it."""
+    recipes = []
+    for path in sorted((REPO / "bench/recipes").glob("*.json")):
+        try:
+            r = load_recipe(path.stem)
+            recipes.append({
+                "name": path.stem,
+                "description": r.get("description", ""),
+                "timeout_minutes": r.get("timeout_minutes", 60)
+            })
+        except (ValueError, OSError):
+            continue
+
+    tmp = DATA / "recipes.json.tmp"
+    tmp.write_text(json.dumps(recipes, indent=2))
+    tmp.replace(DATA / "recipes.json")
+
+
+def ingest_requests(db, cancels_only=False):
+    """DATA/requests/ — dashboard writes here, we ingest and delete.
+    cancels_only leaves submits in place for the main loop."""
+    with spool_lock:
+        _ingest_requests(db, cancels_only)
+
+
+def _ingest_requests(db, cancels_only):
+    requests_dir = DATA / "requests"
+    rejected_dir = requests_dir / "rejected"
+    requests_dir.mkdir(parents=True, exist_ok=True)
+    rejected_dir.mkdir(parents=True, exist_ok=True)
+
+    for path in sorted(requests_dir.glob("*.json")):
+        try:
+            if path.stat().st_size > 4096:
+                raise ValueError("file too large")
+
+            req = json.loads(path.read_text())
+            action = req.get("action")
+
+            if cancels_only and action == "submit":
+                continue
+            if action == "submit":
+                recipes = req.get("recipes", [])
+                priority = req.get("priority", 0)
+
+                # Validate structure
+                if not isinstance(recipes, list) or len(recipes) < 1 or len(recipes) > 8:
+                    raise ValueError("recipes must be a list of 1-8 strings")
+                if not all(isinstance(r, str) for r in recipes):
+                    raise ValueError("recipes must be strings")
+                if not isinstance(priority, int):
+                    raise ValueError("priority must be an int")
+
+                # Validate all recipes exist (all or nothing)
+                for name in recipes:
+                    load_recipe(name)
+
+                # Check for duplicates and insert
+                for name in recipes:
+                    existing = db.execute(
+                        "SELECT id FROM runs WHERE recipe=? AND status='queued'",
+                        (name,)
+                    ).fetchone()
+                    if existing:
+                        continue  # skip duplicate
+
+                    db.execute(
+                        "INSERT INTO runs (recipe, priority, queued_at) VALUES (?,?,?)",
+                        (name, priority, time.time())
+                    )
+
+                path.unlink()
+
+            elif action == "cancel":
+                run_id = req.get("id")
+                if not isinstance(run_id, int):
+                    raise ValueError("id must be an int")
+
+                # Cancel only queued rows
+                db.execute(
+                    "UPDATE runs SET status='cancelled', finished_at=? WHERE id=? AND status='queued'",
+                    (time.time(), run_id)
+                )
+                path.unlink()
+
+            else:
+                raise ValueError(f"unknown action: {action}")
+
+        except Exception as e:
+            # Move to rejected with reason
+            try:
+                rejected_path = rejected_dir / path.name
+                path.rename(rejected_path)
+                (rejected_dir / f"{path.name}.reason").write_text(str(e))
+            except OSError:
+                pass  # best effort
+
+
 def serve(once):
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stopping.set())
     db = connect()
+    with Publisher():
+        serve_loop(db, once)
+
+
+def serve_loop(db, once):
     recover(db)
+    write_recipes_snapshot(db)
+    write_queue_snapshot(db)
+
+    last_recipes_refresh = time.time()
+
     while not stopping.is_set():
         wait = POLL_S
+
+        # Refresh recipes every 60 s
+        if time.time() - last_recipes_refresh >= 60:
+            write_recipes_snapshot(db)
+            last_recipes_refresh = time.time()
+
+        ingest_requests(db)
+
         if queued(db) and not session(db):
             wait = RETRY_S if window_for() is None else 60
+
+        write_queue_snapshot(db)
+
         if once:
             return
         stopping.wait(wait)

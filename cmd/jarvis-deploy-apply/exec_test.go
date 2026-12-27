@@ -254,8 +254,33 @@ func TestManualPostsNote(t *testing.T) {
 	f := &fake{}
 	e := newExec(t, f)
 	res, err := e.Apply(Plan{New: "bbbbbbb2", Manual: []Manual{{"engine", "x"}}})
-	if err != nil || len(f.cmds) != 0 || len(f.notes) != 1 || !strings.Contains(f.notes[0], "manual restart of engine") {
+	if err != nil || len(f.cmds) != 0 || len(f.notes) != 1 || !strings.Contains(f.notes[0], "needs a hand: engine") {
 		t.Fatalf("%v %+v %v %v", err, res, f.cmds, f.notes)
+	}
+}
+
+// Deploy ab81767..c9274f5 (2026-12-22): jarvis-benchrun.service was new in
+// the merge, the unit was not on the host, and `systemctl restart` answered
+// "Unit not found" — the deploy failed and rolled back everything the rest of
+// the merge had done. A host target whose unit is missing is skipped, not
+// failed: the merge still applies and the notify says who finishes it.
+func TestHostTargetWithoutUnitIsSkipped(t *testing.T) {
+	f := &fake{active: "active"}
+	e := newExec(t, f)
+	e.UnitOnHost = func(n string) bool { return false }
+	res, err := e.Apply(hostPlan())
+	if err != nil || len(res.Restarted) != 0 || len(res.Failed) != 0 || len(res.Skipped) != 1 {
+		t.Fatalf("want a skipped, non-failed target: err %v %+v", err, res)
+	}
+	if res.Skipped[0] != "svc.service" || f.ran("restart svc.service") {
+		t.Fatalf("skipped %v cmds %v", res.Skipped, f.cmds)
+	}
+	said := false
+	for _, n := range f.notes {
+		said = said || strings.Contains(n, "svc.service is not installed on the host")
+	}
+	if !said {
+		t.Fatalf("no note about the missing unit: %v", f.notes)
 	}
 }
 
@@ -340,6 +365,39 @@ func TestComposeDefaultIsTheTreeFile(t *testing.T) {
 	}
 	if !f.ran("-f " + filepath.Join(e.Tree, "docker-compose.yml")) {
 		t.Fatalf("want the tree's compose file: %v", f.cmds)
+	}
+}
+
+func TestPinnedInstallDoesNotRestart(t *testing.T) {
+	f := &fake{active: "active"}
+	e := newExec(t, f)
+	p := Plan{New: "bbbbbbb2", Pinned: []Pinned{{Spec: "art", Script: "scripts/install_art.sh"}}}
+	res, err := e.Apply(p)
+	if err != nil || len(res.Installed) != 1 || res.Installed[0] != "art" {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if !f.ran("bash scripts/install_art.sh") {
+		t.Fatalf("pinned installer did not run: %v", f.cmds)
+	}
+	if f.ran("restart") || f.ran("up -d") {
+		t.Fatalf("pinned install restarted a service: %v", f.cmds)
+	}
+	if !strings.Contains(f.notes[len(f.notes)-1], "installed pinned art") {
+		t.Fatalf("summary: %v", f.notes)
+	}
+}
+
+func TestPinnedFailureStopsBeforeRestarts(t *testing.T) {
+	f := &fake{active: "active", failOn: "bash scripts/install_art.sh"}
+	e := newExec(t, f)
+	p := Plan{New: "bbbbbbb2", Pinned: []Pinned{{Spec: "art", Script: "scripts/install_art.sh"}},
+		Targets: []Target{{Kind: "host", Name: "svc.service"}}}
+	_, err := e.Apply(p)
+	if err == nil {
+		t.Fatal("want pinned install failure")
+	}
+	if f.ran("systemctl restart") || f.ran("install -m 755") {
+		t.Fatalf("touched restarts after pinned failure: %v", f.cmds)
 	}
 }
 

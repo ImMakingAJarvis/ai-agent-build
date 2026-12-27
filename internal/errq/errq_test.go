@@ -191,6 +191,44 @@ func TestRedaction(t *testing.T) {
 	}
 }
 
+// A broker or database dial error carries the DSN back verbatim, password
+// included: Redact takes the password and leaves the user and host, which
+// is what makes the redacted line still point at the dead endpoint.
+func TestRedactURLUserinfo(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{
+			"dial tcp 127.0.0.1:5672: amqp://jarvis:sup3rs3cret@rabbit: connection refused",
+			"dial tcp 127.0.0.1:5672: amqp://jarvis:[REDACTED]@rabbit: connection refused",
+		},
+		{
+			"postgresql://agent:hunter2@db:5432/jobs?sslmode=disable",
+			"postgresql://agent:[REDACTED]@db:5432/jobs?sslmode=disable",
+		},
+		// No password in the userinfo: nothing to redact, nothing lost.
+		{"amqp://jarvis@rabbit:5672 refused", "amqp://jarvis@rabbit:5672 refused"},
+		// A bare "user: pass" is not a URL and must be left alone.
+		{"queue jarvis not found", "queue jarvis not found"},
+	}
+	for _, c := range cases {
+		if got := Redact(c.in); got != c.want {
+			t.Fatalf("Redact(%q)\n got %q\nwant %q", c.in, got, c.want)
+		}
+	}
+	// The userinfo rule composes with the others: a line holding both a
+	// DSN and an API key loses both, and keeps what identifies the call.
+	got := Redact("amqp://jarvis:sup3rs3cret@rabbit: POST /v1 chat key sk-ant-abcdefghij1234")
+	for _, bad := range []string{"sup3rs3cret", "sk-ant-abcdefghij1234"} {
+		if strings.Contains(got, bad) {
+			t.Fatalf("leaked %q: %q", bad, got)
+		}
+	}
+	for _, keep := range []string{"amqp://jarvis:[REDACTED]@rabbit", "POST /v1"} {
+		if !strings.Contains(got, keep) {
+			t.Fatalf("lost %q: %q", keep, got)
+		}
+	}
+}
+
 func TestFingerprintStripsVariables(t *testing.T) {
 	a := Fingerprint(Report{Source: "worker", Error: "job chat-1797125595-8f44 failed at 2026-12-12T18:24:41Z: HTTP 401 (try 3)"})
 	b := Fingerprint(Report{Source: "worker", Error: "job chat-1797999999-1abc failed at 2026-12-13T01:00:00Z: HTTP 401 (try 9)"})

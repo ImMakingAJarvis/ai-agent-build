@@ -286,7 +286,7 @@ func (s *Store) claimDB(id, round, driver string, worker, pid int, as, via strin
 	row := jobdb.JobRow{
 		ID: id, Spec: newSpec, State: newState,
 		Pool: "default", Grp: j.Spec.Group(),
-		Affinity: affinityFromJob(j),
+		Affinity: AffinityForJob(j),
 	}
 	if err := s.outboxRules(ctx, tx, row, &before, j.State, Event{Kind: EventClaimed}, before.Status); err != nil {
 		return j, err

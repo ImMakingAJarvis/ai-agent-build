@@ -17,7 +17,9 @@ import socketserver
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
+import livefeed
 import run_exercises
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -30,6 +32,24 @@ class StubHandler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
     serve_models = True
     finish_reason = None
+    stream = False
+    cut = False  # drop the connection before the end of the reply
+
+    def _stream(self, content):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        chunks = [{"choices": [{"delta": {"reasoning_content": "hmm "}}]}]
+        chunks += [{"choices": [{"delta": {"content": content[i:i + 7]}}]}
+                   for i in range(0, len(content), 7)]
+        if not type(self).cut:
+            chunks += [{"choices": [{"delta": {}, "finish_reason":
+                                     type(self).finish_reason or "stop"}]},
+                       {"choices": [], "usage": {"completion_tokens": 42}}]
+        for c in chunks:
+            self.wfile.write(b"data: " + json.dumps(c).encode() + b"\n\n")
+        if not type(self).cut:
+            self.wfile.write(b"data: [DONE]\n\n")
 
     def log_message(self, *a):  # keep the test output readable
         pass
@@ -59,6 +79,12 @@ class StubHandler(http.server.BaseHTTPRequestHandler):
         json.loads(self.rfile.read(length) or b"{}")
         queue = type(self).responses
         content = queue.pop(0) if queue else "```python\npass\n```"
+        if type(self).stream:
+            try:
+                self._stream(content)
+            except BrokenPipeError:
+                pass  # the client gave up, as the time-limit test does
+            return
         choice = {"message": {"content": content}}
         if type(self).finish_reason:
             choice["finish_reason"] = type(self).finish_reason
@@ -88,6 +114,7 @@ class BatteryTest(unittest.TestCase):
         StubHandler.responses = []
         StubHandler.serve_models = True
         StubHandler.finish_reason = None
+        StubHandler.stream = StubHandler.cut = False
 
     def _program(self, contents=()):
         StubHandler.responses = list(contents)
@@ -187,6 +214,66 @@ class BatteryTest(unittest.TestCase):
             with open(path) as f:
                 doc = json.load(f)
         self.assertEqual(doc["pass_count"], len(self.exercise_dirs))
+
+    def _run_live(self):
+        """The battery with a run directory, as jarvis-benchrun starts it."""
+        with tempfile.TemporaryDirectory() as run_dir:
+            with mock.patch.dict(os.environ, RUN_DIR=run_dir):
+                _, doc = self._run(KEY)
+            with open(os.path.join(run_dir, "live.json")) as f:
+                return doc, json.load(f)
+
+    def test_streamed_replies_score_the_same_and_feed_the_live_view(self):
+        StubHandler.stream = True
+        self._program(self._reference(d) for d in self.exercise_dirs)
+        doc, live = self._run_live()
+        self.assertEqual(doc["pass_count"], len(self.exercise_dirs))
+        self.assertEqual(doc["checks_passed"], 86)
+        self.assertEqual(doc["exercises"][0]["gen_tokens"], 42)
+        last = self.exercise_dirs[-1]
+        self.assertEqual(live["state"], "done")
+        self.assertIn(last, live["label"])
+        self.assertEqual(live["reply"], self._reference(last))
+        self.assertEqual(live["thinking"], "hmm ")
+        self.assertIn("Respond with exactly one fenced", live["prompt"])
+
+    def test_streamed_truncation_is_labelled(self):
+        StubHandler.stream = True
+        StubHandler.finish_reason = "length"
+        self._program("```python\nx = 1\n```" for _ in self.exercise_dirs)
+        _, doc = self._run(KEY)
+        self.assertTrue(all(e["truncated"] for e in doc["exercises"]))
+
+    def test_a_dropped_stream_is_an_error_not_a_wrong_answer(self):
+        StubHandler.stream = StubHandler.cut = True
+        self._program("```python\nx = 1\n```" for _ in self.exercise_dirs)
+        doc, live = self._run_live()
+        for ex in doc["exercises"]:
+            self.assertIn("stopped before", ex["error"])
+        self.assertEqual(live["state"], "failed")
+
+    def test_the_time_limit_covers_the_whole_reply(self):
+        StubHandler.stream = True
+        self._program(["x" * 70])
+        with self.assertRaises(TimeoutError), \
+                mock.patch.object(livefeed.time, "monotonic", side_effect=[0, 5, 11]):
+            livefeed.chat(self.base_url + "/chat/completions",
+                          {"messages": [{"role": "user", "content": "hi"}]},
+                          "t", 10, KEY)
+
+    def test_an_unwritable_feed_does_not_fail_the_battery(self):
+        StubHandler.stream = True
+        self._program(self._reference(d) for d in self.exercise_dirs)
+        with mock.patch.dict(os.environ, RUN_DIR="/nonexistent/run"):
+            _, doc = self._run(KEY)
+        self.assertEqual(doc["pass_count"], len(self.exercise_dirs))
+
+    def test_long_prompts_are_clipped(self):
+        text = "a" * 500000 + "THE END"
+        shown = livefeed.clip(text)
+        self.assertLess(len(shown), 20000)
+        self.assertTrue(shown.endswith("THE END"))
+        self.assertIn("characters not shown", shown)
 
     def test_pick_model_falls_back_when_models_is_absent(self):
         """An engine without /models still runs, on a named model."""

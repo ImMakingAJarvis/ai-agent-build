@@ -24,8 +24,8 @@ func TestCmdAddAndDuplicate(t *testing.T) {
 	if j.Title != "T" || j.Source != "discord" || j.Instructions != "do it" {
 		t.Fatalf("%+v", j.Spec)
 	}
-	if j.ReasoningEffort != "medium" {
-		t.Fatalf("default effort = %q, want medium", j.ReasoningEffort)
+	if j.ReasoningEffort != "high" {
+		t.Fatalf("default effort = %q, want high", j.ReasoningEffort)
 	}
 	if err := cmdAdd(s, []string{"-id", "chat-1", "-title", "T"}, bytes.NewReader(nil)); err != nil {
 		t.Fatal(err)
@@ -41,8 +41,8 @@ func TestCmdAddAndDuplicate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h.ReasoningEffort != "xhigh" {
-		t.Fatalf("high maps to xhigh for the local template, got %q", h.ReasoningEffort)
+	if h.ReasoningEffort != "high" {
+		t.Fatalf("effort = %q, want high", h.ReasoningEffort)
 	}
 }
 
