@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
@@ -504,6 +505,12 @@ func TestPlanList(t *testing.T) {
 	if plans[1].File != "alpha-plan.md" || plans[1].UploadedAt == "" {
 		t.Fatalf("second plan = %+v", plans[1])
 	}
+	// UploadedAt is RFC3339 UTC so the page can render it in the viewer's
+	// timezone (standing rule: never raw UTC) — the same wire format the
+	// queue endpoints emit.
+	if _, err := time.Parse(time.RFC3339, plans[1].UploadedAt); err != nil {
+		t.Errorf("UploadedAt %q is not RFC3339: %v", plans[1].UploadedAt, err)
+	}
 
 	// The HTML fragment renders both titles.
 	req = httptest.NewRequest("GET", "/html/plans-section", nil)
@@ -516,6 +523,16 @@ func TestPlanList(t *testing.T) {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("html lacks %q:\n%s", want, w.Body.String())
 		}
+	}
+	// The Uploaded column is a data-ts span that qLocaliseTimes() rewrites to
+	// the viewer's timezone; it carries the RFC3339 value, never a raw
+	// server-formatted "2006-01-02 15:04" string.
+	body := w.Body.String()
+	if !strings.Contains(body, `data-ts="`+plans[1].UploadedAt+`"`) {
+		t.Errorf("html Uploaded column lacks a data-ts span with the RFC3339 value %q:\n%s", plans[1].UploadedAt, body)
+	}
+	if !strings.Contains(body, `title="`+plans[1].UploadedAt+`"`) {
+		t.Errorf("html Uploaded column lacks the absolute-value tooltip:\n%s", body)
 	}
 }
 

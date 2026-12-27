@@ -8,15 +8,20 @@ refreshes the numbers below with fresh context before anything is connected.
 
 ## The constraint that shapes everything
 
-This is **not** a free box. A 27B Q4_K_M brain (llama.cpp, port 11434) holds
-~18.5 GB of the 4090's 24.5 GB VRAM at idle, and it serves the live
-conversation — it can never be stopped on demand. Two consequences:
+This is **not** a free box. The brain (Strata, port 11434) holds ~23 GB of
+the 4090's 24.0 GB VRAM at idle (2026-12-21 snapshot; live value via
+`jarvis-stack-status`), and it serves the live conversation — it can never
+be stopped on demand. Two consequences:
 
-1. **A network worker can only use the ~6 GB the brain leaves free** —
-   enough for small models, small batches, CPU-side tasks. Anything that
-   needs 12+ GB (photo generation, big inference) already has its own
+1. **A network worker can only use the ~1 GB the brain leaves free** —
+   not enough for any model; CPU-side tasks only. Anything that needs GPU
+   memory (photo generation, big inference) already has its own
    swap-window machinery (`docs/brain-swap.md`); a render worker would have
    to plug into the same bracket, which most network workers do not support.
+
+*(The "~6 GB gap" figures in the options table below predate the 2026-12-08
+Strata cutover — headroom is now ~1 GB, so re-verify every fit claim in the
+deep-dive job.)*
 2. **Latency is sacred while the brain is in a conversation** — the render
    worker must yield to it or the voice/chat latency dies. On one GPU that
    means either strict time-slicing or, more honestly, *don't run render

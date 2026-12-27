@@ -310,11 +310,11 @@ func TestResumeSessionID(t *testing.T) {
 	ingest(t, s, Spec{ID: "w2", Title: "w", Instructions: "x", Priority: 5, CreatedAt: time.Now().UTC()})
 
 	// Never yielded (no continuation): fresh round.
-	if got := r.resumeSessionID("w2", ""); got != "" {
+	if got := r.resumeSessionID("w2", "", "local"); got != "" {
 		t.Errorf("w2: resumeSessionID %q, want empty", got)
 	}
 	// Yielded, but the session id was never recorded: fresh round.
-	if got := r.resumeSessionID("w1", ""); got != "" {
+	if got := r.resumeSessionID("w1", "", "local"); got != "" {
 		t.Errorf("w1 no-sid: got %q, want empty", got)
 	}
 	// Session id recorded, but the session file is gone: fresh round.
@@ -327,7 +327,7 @@ func TestResumeSessionID(t *testing.T) {
 	if err := s.WriteContinuation(c); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.resumeSessionID("w1", ""); got != "" {
+	if got := r.resumeSessionID("w1", "", "local"); got != "" {
 		t.Errorf("w1 no-file: got %q, want empty", got)
 	}
 	// Session file present: resume.
@@ -338,8 +338,149 @@ func TestResumeSessionID(t *testing.T) {
 	if err := os.WriteFile(sf, []byte("{}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.resumeSessionID("w1", ""); got != sid {
+	if got := r.resumeSessionID("w1", "", "local"); got != sid {
 		t.Errorf("w1: resumeSessionID %q, want %q", got, sid)
+	}
+}
+
+// TestResumeSessionIDWindowFit: a session that outgrew the CURRENT driver's
+// context window is not re-attached — the resumed request (and its
+// auto-compaction, which re-sends the whole history) would exceed the
+// engine's --ctx-size and die on the first API call. The driver can differ
+// from the one that created the session (a spec-driver job whose earlier
+// wakes ran on the brain lane). A fresh round is the fallback.
+func TestResumeSessionIDWindowFit(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	s := newStore(t)
+	parkJob(t, s, "w1")
+	c := &Continuation{JobID: "w1", WaitOn: []string{"w1-x"}, At: time.Now().UTC().Format(time.RFC3339)}
+	c.SessionID = "sess-big"
+	if err := s.WriteContinuation(c); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{Store: s}
+	// A ~200K-token session transcript: one usage line near the end.
+	sf := claudeSessionFile(cwd, "sess-big")
+	if err := os.MkdirAll(filepath.Dir(sf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	usage := `{"usage":{"input_tokens":1,"cache_creation_input_tokens":60,"cache_read_input_tokens":202000,"output_tokens":400}}` + "\n"
+	if err := os.WriteFile(sf, []byte("{}\n"+usage), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := sessionPromptTokens(sf); got != 202461 {
+		t.Fatalf("sessionPromptTokens = %d, want 202461", got)
+	}
+	// igpu driver (64K window): the 202K session does not fit → fresh round.
+	if got := r.resumeSessionID("w1", "", "igpu"); got != "" {
+		t.Errorf("igpu: resumeSessionID %q, want empty (session too big)", got)
+	}
+	// local driver (256K window): the same session fits → resume.
+	if got := r.resumeSessionID("w1", "", "local"); got != "sess-big" {
+		t.Errorf("local: resumeSessionID %q, want sess-big", got)
+	}
+	// A paid driver has no fixed local window → never refused on size.
+	if got := r.resumeSessionID("w1", "", "sonnet"); got != "sess-big" {
+		t.Errorf("sonnet: resumeSessionID %q, want sess-big", got)
+	}
+}
+
+// TestSessionPromptTokensSkipsSyntheticErrors: a session whose last round
+// died with "Prompt is too long" ends its transcript with a synthetic
+// zero-usage error record (the real xolotl-dsv41-serve-1 shape,
+// 2026-12-22). The measurement must skip it and read the last REAL usage
+// record — otherwise the session that just died on size measures 0, the
+// guard stays blind and every wake re-attaches what the engine rejected.
+func TestSessionPromptTokensSkipsSyntheticErrors(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	s := newStore(t)
+	parkJob(t, s, "w1")
+	c := &Continuation{JobID: "w1", WaitOn: []string{"w1-x"}, At: time.Now().UTC().Format(time.RFC3339)}
+	c.SessionID = "sess-died"
+	if err := s.WriteContinuation(c); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{Store: s}
+	sf := claudeSessionFile(cwd, "sess-died")
+	if err := os.MkdirAll(filepath.Dir(sf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The last real assistant record: 1 + 14 + 202507 + 762 = 203284 tokens.
+	real := `{"type":"assistant","message":{"model":"test-model","usage":{"input_tokens":1,"cache_creation_input_tokens":14,"cache_read_input_tokens":202507,"output_tokens":762}}}` + "\n"
+	// The record the failed round wrote last: synthetic, zeroed usage.
+	errRec := `{"type":"assistant","message":{"model":"<synthetic>","usage":{"output_tokens_details":null,"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0}},"content":[{"type":"text","text":"Prompt is too long · automatic compaction failed: API Error: 400 request (159488 tokens) exceeds the available context size (65536 tokens)"}]},"error":"invalid_request","isApiErrorMessage":true}` + "\n"
+	if err := os.WriteFile(sf, []byte(real+errRec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := sessionPromptTokens(sf); got != 203284 {
+		t.Fatalf("sessionPromptTokens = %d, want 203284 (last real usage, error record skipped)", got)
+	}
+	// The guard fires for the igpu driver on the session that died on size.
+	if got := r.resumeSessionID("w1", "", "igpu"); got != "" {
+		t.Errorf("igpu: resumeSessionID %q, want empty (session that died on size)", got)
+	}
+	// ...and still re-attaches it on the driver whose window it fits.
+	if got := r.resumeSessionID("w1", "", "local"); got != "sess-died" {
+		t.Errorf("local: resumeSessionID %q, want sess-died", got)
+	}
+}
+
+// TestContextWindowFor: the driver's fixed context window, mirroring what
+// agent-local exports. 0 = no fixed local window (paid drivers).
+func TestContextWindowFor(t *testing.T) {
+	t.Setenv("IGPU_CONTEXT_TOKENS", "")
+	t.Setenv("LOCAL_CONTEXT_TOKENS", "")
+	if got := contextWindowFor("igpu"); got != 65536 {
+		t.Errorf("igpu default = %d, want 65536", got)
+	}
+	if got := contextWindowFor("local"); got != 262144 {
+		t.Errorf("local default = %d, want 262144", got)
+	}
+	if got := contextWindowFor("sonnet"); got != 0 {
+		t.Errorf("sonnet = %d, want 0 (no fixed local window)", got)
+	}
+	if got := contextWindowFor("opus"); got != 0 {
+		t.Errorf("opus = %d, want 0", got)
+	}
+	t.Setenv("IGPU_CONTEXT_TOKENS", "32768")
+	if got := contextWindowFor("igpu"); got != 32768 {
+		t.Errorf("igpu override = %d, want 32768", got)
+	}
+	t.Setenv("LOCAL_CONTEXT_TOKENS", "131072")
+	if got := contextWindowFor("local"); got != 131072 {
+		t.Errorf("local override = %d, want 131072", got)
+	}
+}
+
+// TestSessionPromptTokens: the estimate reads the LAST usage record and
+// sums the four token counts, ignoring the decoy keys that contain
+// "input_tokens" as a substring.
+func TestSessionPromptTokens(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "s.jsonl")
+	body := strings.Join([]string{
+		`{"x":"nope"}`,
+		`{"usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":100,"output_tokens":2,` +
+			`"cache_creation":{"ephemeral_5m_input_tokens":999},"output_tokens_details":{"thinking_tokens":7}}}}`,
+		`{"x":"more"}`,
+		`{"usage":{"input_tokens":1,"cache_creation_input_tokens":60,"cache_read_input_tokens":200,"output_tokens":400}}`,
+	}, "\n")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Last usage wins: 1+60+200+400 = 661. The 999 and 7 decoys ignored.
+	if got := sessionPromptTokens(path); got != 661 {
+		t.Errorf("sessionPromptTokens = %d, want 661", got)
+	}
+	// Missing file → 0 (never blocks a resume on an unreadable transcript).
+	if got := sessionPromptTokens(filepath.Join(dir, "missing.jsonl")); got != 0 {
+		t.Errorf("missing file = %d, want 0", got)
 	}
 }
 
