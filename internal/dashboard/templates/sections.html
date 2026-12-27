@@ -346,6 +346,18 @@ async function refreshDead() {
       if (d.created) html += ' &middot; queued ' + new Date(d.created).toLocaleString();
       if (d.dead_at) html += ' &middot; dead-at ' + new Date(d.dead_at).toLocaleString();
       html += '</div>';
+      // Comment preview (the API already carries comment_html): plain text
+      // via DOMParser so entities decode and no markup can leak, like the
+      // AMQP rows' preview — it is what tells you whether a dead write is
+      // still wanted before requeueing.
+      if (d.comment_html) {
+        const plain = (new DOMParser().parseFromString(d.comment_html, 'text/html').body.textContent || '')
+          .replace(/\s+/g, ' ').trim();
+        if (plain) {
+          html += '<div class="pending-prompt" title="' + esc(plain.slice(0, 500)) + '">'
+            + esc(plain.slice(0, 160)) + (plain.length > 160 ? '&hellip;' : '') + '</div>';
+        }
+      }
       html += '<div class="pending-meta">read-only here — retry: <code>jarvis-board outbox requeue</code> (dead writes go back to pending, the syncer delivers them)</div>';
       html += '</div>';
     }
