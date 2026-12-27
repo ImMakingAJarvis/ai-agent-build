@@ -25,7 +25,7 @@ func TestClientChat(t *testing.T) {
 				http.Error(w, "bad request", http.StatusBadRequest)
 				return
 			}
-			if body["model"] != "deepseek-v4.1-flash-1214-q2" {
+			if body["model"] != "test-planner" {
 				t.Errorf("model = %v", body["model"])
 			}
 			if body["max_tokens"] != float64(14000) {
@@ -43,7 +43,7 @@ func TestClientChat(t *testing.T) {
 		}))
 		defer server.Close()
 
-		client := Client{URL: server.URL, Model: "deepseek-v4.1-flash-1214-q2"}
+		client := Client{URL: server.URL, Model: "test-planner"}
 		reply, err := client.Chat(context.Background(), []Message{{Role: "user", Content: "review"}}, []any{map[string]any{"type": "function"}}, 14000)
 		if err != nil {
 			t.Fatalf("Chat: %v", err)
@@ -73,7 +73,7 @@ func TestClientChat(t *testing.T) {
 		}))
 		defer server.Close()
 
-		client := Client{URL: server.URL, Model: "deepseek-v4.1-flash-1214-q2"}
+		client := Client{URL: server.URL, Model: "test-planner"}
 		_, err := client.Chat(context.Background(), nil, nil, 14000)
 		if err == nil {
 			t.Fatal("Chat returned no error")
@@ -98,7 +98,7 @@ func TestClientChat(t *testing.T) {
 		}))
 		defer server.Close()
 
-		client := Client{URL: server.URL + "/v1/", Model: "deepseek-v4.1-flash-1214-q2"}
+		client := Client{URL: server.URL + "/v1/", Model: "test-planner"}
 		reply, err := client.Chat(context.Background(), nil, nil, 14000)
 		if err != nil {
 			t.Fatalf("Chat: %v", err)

@@ -65,6 +65,36 @@ M2="${AGENT_STAGE2_MODEL:-sonnet}"
 notify() { jarvis-discord notify "$1" || true; }
 gpu_ok() { nvidia-smi -L >/dev/null 2>&1; }
 
+# preempt_pending: a !fixnow / !photonow / !restart is waiting in the signal
+# file. Rounds have their own watcher (internal/agentjob, signalWatcher);
+# this is for the time BETWEEN rounds.
+preempt_pending() {
+  local sig
+  sig=$(cat "$CONF/restart-signal" 2>/dev/null) || return 1
+  [[ "$sig" == '!'* ]]
+}
+
+# nap SECONDS: every wait of the main loop. A plain sleep is deaf: a !fixnow
+# sent during a 10-minute back-off sat behind it (2026-12-27). The nap ends
+# within a second of the signal and consumes it, and the loop then picks the
+# top of the queue, which is the fix.
+nap() {
+  local pid
+  sleep "$1" &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if preempt_pending; then
+      echo "==> $(cat "$CONF/restart-signal" 2>/dev/null) cut a ${1}s wait short"
+      rm -f "$CONF/restart-signal"
+      kill "$pid" 2>/dev/null || true
+      break
+    fi
+    sleep 1
+  done
+  wait "$pid" 2>/dev/null || true
+}
+
+
 # next_job: doorbell dispatch (card agent-run-doorbells) with a graceful
 # degradation for binaries that predate the flag. `jarvis-jobs next -wait`
 # arrives with PR #680; an installed jarvis-jobs that predates it exits 2
@@ -386,6 +416,35 @@ is_opus_direct_job() {
     | tr ',' '\n' | grep -q '^[[:space:]]*opus-direct[[:space:]]*$'
 }
 
+# is_fixnow_job: a !fixnow (typed by the owner or triggered by the watchdog,
+# `jarvis-jobs fixnow`). It never waits behind a "Who runs it?" question.
+is_fixnow_job() {
+  jarvis-jobs show "$1" 2>/dev/null | sed -n 's/^tags: //p' \
+    | tr ',' '\n' | grep -q '^[[:space:]]*fixnow[[:space:]]*$'
+}
+
+# give_up_on_start: the time limit on a job that cannot start. The picker
+# returns the same top job every time, so without a limit one bad job holds
+# the whole queue (2026-12-25..27: 34 h behind one photo job). After
+# START_STALL_S the job is put on hold and a !fixnow is queued for the cause.
+# At most once an hour: when nothing can start (Redis down), holding the
+# queue one job at a time would only make it worse. A !fixnow is never held.
+last_give_up=""
+give_up_on_start() {  # $1 = why
+  (( SECONDS - start_fail_since >= ${START_STALL_S:-600} )) || return 1
+  [[ -z "$last_give_up" ]] || (( SECONDS - last_give_up >= 3600 )) || return 1
+  is_fixnow_job "$job_id" && return 1
+  jarvis-jobs hold "$job_id" "could not start for $(( SECONDS - start_fail_since ))s: $1" || return 1
+  last_give_up=$SECONDS
+  echo "==> ${job_id} could not start in time ($1): held, !fixnow queued"
+  notify "${job_title} (${job_id}) could not start ($1). I put it on hold so the queue moves on, and queued a !fixnow for the cause."
+  jarvis-jobs fixnow -source agent-run -title "job ${job_id} cannot start" \
+    -instructions "agent-run could not start job ${job_id} (${job_title}): $1. It is on hold. Find out why, fix the cause, then put it back with: jarvis-jobs requeue ${job_id}" || true
+  rm -f "$CONF/restart-signal"   # we are between rounds: nothing to cut off
+  start_fail_job=""; start_fail_n=0
+  return 0
+}
+
 msg="${checkpoint:-$(summary "$(cat "$DRIVER" 2>/dev/null || echo agent)" "${status:-?}")}"
 round=0
 idle_asked=0; ask_timeout=()
@@ -396,7 +455,7 @@ idle_asked=0; ask_timeout=()
 # "Full auto: running ..." to Discord every second (2026-11-20, Redis OOM).
 # start_fail_job/start_fail_n track the streak: the running note is posted
 # once per job, the failure once per streak, and the retry backs off.
-start_fail_job=""; start_fail_n=0
+start_fail_job=""; start_fail_n=0; start_fail_since=0
 cloud_remapped_job=""   # the job whose sonnet/opus→local remap was already announced
 # Idle-poll logging: the full-auto loop with an empty queue, and the auto
 # round blocked by another job's marker, re-poll every 60 s. Each poll used
@@ -583,7 +642,7 @@ while :; do
         idle_state="empty"; idle_since=$(date '+%F %T')
         echo "==> full auto: queue empty, idle-polling (stop with !fullauto off; since ${idle_since})"
       fi
-      sleep 60
+      nap 60
       continue
     fi
     # ONE resolver decides the driver: `jarvis-jobs driver`, which is
@@ -596,14 +655,15 @@ while :; do
     # and exits non-zero when it will not guess; that is a hard stop here.
     if ! routing=$(jarvis-jobs driver "$job_id" 2>&1); then
       if [[ "$job_id" != "$start_fail_job" ]]; then
-        start_fail_job="$job_id"; start_fail_n=0
+        start_fail_job="$job_id"; start_fail_n=0; start_fail_since=$SECONDS
         notify "Full auto: cannot resolve the driver for ${job_title} (${job_id}): ${routing%%$'\n'*} No round was started and no driver was guessed — the job stays queued."
       fi
       start_fail_n=$((start_fail_n + 1))
       backoff=$((30 * start_fail_n)); (( backoff > 600 )) && backoff=600
       echo "==> full auto: ${job_id} driver unresolved; retry in ${backoff}s"
       rm -f "$CONF/current-job"
-      sleep "$backoff"
+      give_up_on_start "no driver: ${routing%%$'\n'*}" && continue
+      nap "$backoff"
       continue
     fi
     d=${routing%%$'\t'*}
@@ -613,15 +673,20 @@ while :; do
     # Fail safe: an empty driver would hand `jarvis-jobs run` its own
     # default and quietly lose the spec. Treat a malformed resolver answer
     # the same as no answer at all.
-    if ! [[ "$d" =~ ^(local|igpu|haiku|sonnet|opus|fable|superagent)$ ]]; then
+    # "photo" is the resolver's answer for a photo-tagged job. It must be in
+    # this list: without it the job at the top of the queue was refused and
+    # retried forever, and nothing behind it ran (2026-12-27).
+    if ! [[ "$d" =~ ^(local|igpu|haiku|sonnet|opus|fable|superagent|photo)$ ]]; then
       if [[ "$job_id" != "$start_fail_job" ]]; then
-        start_fail_job="$job_id"; start_fail_n=0
+        start_fail_job="$job_id"; start_fail_n=0; start_fail_since=$SECONDS
         notify "Full auto: the driver resolver returned nothing usable for ${job_title} (${job_id}). No round was started — the job stays queued."
       fi
       start_fail_n=$((start_fail_n + 1))
       backoff=$((30 * start_fail_n)); (( backoff > 600 )) && backoff=600
+      echo "==> full auto: ${job_id}: the driver resolver returned nothing usable ('${d:-empty}'); retry in ${backoff}s"
       rm -f "$CONF/current-job"
-      sleep "$backoff"
+      give_up_on_start "unusable driver '${d:-empty}'" && continue
+      nap "$backoff"
       continue
     fi
     # Cloud off: the resolver already applied the no-cloud flag and returned
@@ -659,6 +724,15 @@ while :; do
       d=igpu
       note=""
       notify "Photo job ${job_title} (${job_id}): running as code (jarvis-photo), no model round; resourced opens the swap window for it."
+    elif [[ -n "$job_id" ]] && is_fixnow_job "$job_id"; then
+      # A !fixnow runs now. The resolver sends it to the iGPU model when the
+      # brain is swapped out, held or down.
+      routing=$(jarvis-jobs driver "$job_id" 2>/dev/null) || routing=""
+      d=${routing%%$'\t'*}; [[ -n "$d" ]] || d=local
+      rest=${routing#*$'\t'}
+      driver_reason=${rest%%$'\t'*}; driver_spec=${rest#*$'\t'}
+      note=""
+      notify "!fixnow ${job_title} (${job_id}): running now on ${d}."
     elif [[ -n "$job_id" ]] && is_igpu_direct_job "$job_id"; then
       # An !igpu job: the owner picked the driver when they sent it.
       d=igpu
@@ -695,7 +769,7 @@ while :; do
         # while it is open; after the limit the loop polls the queue
         # quietly and asks again only once a job is ready.
         if (( idle_asked )); then
-          sleep 60
+          nap 60
           continue
         fi
         q="No ready jobs in the queue. Type instructions, or Stop."
@@ -713,7 +787,7 @@ $q"); rc=$?
       fi
       if (( rc != 0 )); then
         echo "==> couldn't reach Discord; retrying in 5 minutes"
-        sleep 300
+        nap 300
         continue
       fi
 
@@ -784,6 +858,11 @@ $q"); rc=$?
                  sleep 3
                  msg="You sent !igpu while I was asking what to run. That is a jarvis-chat command, not round instructions, so I ran nothing with it — but its iGPU job is not next in the queue. If it does not show up, send !igpu again."
                  continue ;;
+        '!fixnow'|'!fixnow'[[:space:]]*) shopt -u nocasematch
+                 # Same as !igpu: jarvis-chat queues the fix; it is next.
+                 sleep 3
+                 msg="You sent !fixnow while I was asking what to run. The fix runs as its own job; if it does not start, send it again."
+                 continue ;;
         '!opus'|'!opus'[[:space:]]*|'!opusfix'|'!opusfix'[[:space:]]*) shopt -u nocasematch
                  # An !opus / !opusfix typed while this question was open is
                  # a command for jarvis-chat (it queues the task on the opus
@@ -821,7 +900,7 @@ $q"); rc=$?
   fi
 
   if [[ -z "$job_id" ]]; then
-    msg="No job to run, and typed instructions need a queued job. Add one with jarvis-enqueue or the migration script."
+    msg="No job to run, and typed instructions need a queued job. Add one with jarvis-jobs add."
     continue
   fi
 
@@ -834,6 +913,14 @@ $q"); rc=$?
   # dispatch.
   if is_photo_job "$job_id"; then
     d=igpu   # vestigial: photos run as code, not a model round
+  fi
+
+  # A !fixnow that arrived after this job was picked: pick again, so the fix
+  # goes first. (The signal used to be deleted unread just below.)
+  if preempt_pending && ! is_fixnow_job "$job_id"; then
+    rm -f "$CONF/restart-signal"
+    echo "==> preempted before ${job_id} started; picking again"
+    continue
   fi
 
   echo "$d" > "$DRIVER"
@@ -875,7 +962,7 @@ $q"); rc=$?
       fi
       rm -f "$CONF/current-job"   # no round started — resume must not claim one
       stop_watcher
-      sleep 60
+      nap 60
       continue
     fi
     # The start was real (the round ran, or failed with its own backoff):
@@ -890,14 +977,15 @@ $q"); rc=$?
       rm -f "$CONF/current-job"   # no round started — resume must not claim one
       stop_watcher
       if [[ "$job_id" != "$start_fail_job" ]]; then
-        start_fail_job="$job_id"; start_fail_n=0
+        start_fail_job="$job_id"; start_fail_n=0; start_fail_since=$SECONDS
         reason=$(grep -v '^[[:space:]]*$' "$run_err" 2>/dev/null | tail -n 1 | cut -c1-300)
         notify "Full auto: couldn't start ${job_title} (${job_id}): ${reason:-exit $status}. Retrying with a backoff; I'll say when it runs (stop: !fullauto off)."
       fi
       start_fail_n=$((start_fail_n + 1))
       backoff=$((30 * start_fail_n)); (( backoff > 600 )) && backoff=600
       echo "==> full auto: ${job_id} did not start (exit $status); retry in ${backoff}s"
-      sleep "$backoff"
+      give_up_on_start "$(grep -v '^[[:space:]]*$' "$run_err" 2>/dev/null | tail -n 1 | cut -c1-300)" && continue
+      nap "$backoff"
       continue
     fi
     if [[ "$job_id" == "$start_fail_job" ]]; then
@@ -925,7 +1013,7 @@ $q"); rc=$?
     else
       jarvis-jobs autopause "$job_id" || true
       echo "==> ${job_id} failed; full auto stays on — backing off 300s, continuing without a question"
-      sleep 300
+      nap 300
     fi
   fi
   if [[ "$job_status" == "paused" ]]; then

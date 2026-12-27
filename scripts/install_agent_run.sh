@@ -105,6 +105,16 @@ if [[ -f "$NOTES_DIR/agent-run.disabled" ]]; then
 fi
 if pgrep -f '/usr/local/bin/agent-run' >/dev/null; then
   echo "==> agent-run already running; enabled for next boot, not starting a second copy"
+  # Documented exception to the "restart, not start" rule (PR #876 / #821):
+  # the loop holds the queue and any running round, so the installer never
+  # restarts it — agent-run-restart is the sanctioned path and it defers to
+  # the gap between rounds. Say so at the trap, or the binaries installed
+  # above sit inactive while the old loop keeps serving (the 2026-12-21
+  # lost-restart incident, specs/agent-run.md "Failure modes").
+  echo "==> The running loop keeps the OLD script/binaries; the ones just"
+  echo "==> installed apply at the next restart. To apply them now:"
+  echo "==>     agent-run-restart"
+  echo "==> (never 'systemctl restart agent-run' — that kills the running round)"
   exit 0
 fi
 

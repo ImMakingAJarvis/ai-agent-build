@@ -252,6 +252,12 @@ const TagIGPUDirect = "igpu-direct"
 // needed for full auto, which honors the spec driver on its own.
 const TagOpusDirect = "opus-direct"
 
+// TagFixNow marks a !fixnow job (jarvis-chat, `jarvis-jobs fixnow`). It must
+// be able to run whatever holds the 4090: when the brain is swapped out, held
+// or down, the queue offers it on the iGPU model instead of leaving it to
+// wait (cmd/jarvis-jobs, fixnow.go).
+const TagFixNow = "fixnow"
+
 // TagThink marks a job as idle filler (docs/idle-work.md): the think queue
 // the top-up keeps at THINK_FLOOR, class background, priority -100. The
 // design promise is that `jarvis-jobs next` returns one only when nothing

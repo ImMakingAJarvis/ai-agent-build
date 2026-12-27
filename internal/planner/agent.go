@@ -149,7 +149,10 @@ func (a *Agent) Run(ctx context.Context, b Brief) (*Plan, error) {
 			a.logf("turn %d (%d tokens): %s %.160s -> %.160s", p.Turns, used, c.Function.Name,
 				oneLine(c.Function.Arguments), oneLine(out))
 			msgs = append(msgs, Message{Role: "tool", ToolCallID: c.ID, Content: out})
-			if a.Save != nil && slices.Contains([]string{"write_design", "design_page", "add_card", "edit_card", "remove_card"}, c.Function.Name) {
+			// Only a write that changed the plan is progress; a refused or
+			// cut-off call must not reset the error tally in makePlan's Save callback.
+			if a.Save != nil && slices.Contains([]string{"write_design", "design_page", "add_card", "edit_card", "remove_card"}, c.Function.Name) &&
+				!strings.HasPrefix(out, "error:") && !strings.HasPrefix(out, "refused:") {
 				a.Save(p)
 			}
 		}

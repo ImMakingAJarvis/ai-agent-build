@@ -13,7 +13,7 @@
 - **Serving:** `scripts/art_service.py` — a small FastAPI app in the
   `jarvis/art:local` container (python 3.12 + torch cu128 + diffusers),
   same pinned-deploy-point pattern as voice (`/opt/jarvis-art`).
-- **VRAM:** the brain owns ~20 GB of the 4090's 24.5 GB, and the model is
+- **VRAM:** the brain owns ~23 GB of the 4090's 24.0 GB, and the model is
   bigger than the remainder in every component (transformer ~11.5 GB bf16,
   text encoder ~3.75 GB), so the pipeline runs with
   `enable_sequential_cpu_offload()` — each *submodule* streams to the GPU

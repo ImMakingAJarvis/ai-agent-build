@@ -273,8 +273,12 @@ func TestCheckRejects(t *testing.T) {
 		"container no svc": strings.Replace(goodSpec, "compose: [demo]\n", "", 1),
 		"edge without why": strings.Replace(goodSpec, "why: it calls it", "why: \"\"", 1),
 		"bad health":       strings.Replace(goodSpec, "status: active\n", "status: active\nhealth: ftp://x\n", 1),
-		"no summary":       strings.Replace(goodSpec, "summary: a demo service\n", "", 1),
-		"bad restart":      strings.Replace(goodSpec, "status: active\n", "status: active\nrestart: sometimes\n", 1),
+		// The probe runs in the dashboard container: localhost there is
+		// the dashboard, so a loopback target lies about the service.
+		"localhost probe":   strings.Replace(goodSpec, "status: active\n", "status: active\nhealth: tcp://localhost:7443\n", 1),
+		"loopback ip probe": strings.Replace(goodSpec, "status: active\n", "status: active\nhealth: http://127.0.0.1:8080/healthz\n", 1),
+		"no summary":        strings.Replace(goodSpec, "summary: a demo service\n", "", 1),
+		"bad restart":       strings.Replace(goodSpec, "status: active\n", "status: active\nrestart: sometimes\n", 1),
 	}
 	for name, src := range cases {
 		s, err := Parse("demo.md", []byte(src))

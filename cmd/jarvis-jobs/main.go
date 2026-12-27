@@ -155,7 +155,7 @@ func failErr(err error) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs init|list [status]|next [-wait]|nodes|version|purge|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|drain-node|plan-deliver|yield|waiting|wake|db migrate|db status|db replay|db default-affinity|db claim-as|mcp-token")
+		die("usage: jarvis-jobs init|list [status]|next [-wait]|nodes|version|purge|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|hold|add|fixnow|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|drain-node|plan-deliver|yield|waiting|wake|db migrate|db status|db replay|db default-affinity|db claim-as|mcp-token")
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	// The store is opened lazily and never created by a subcommand: only
@@ -184,6 +184,18 @@ func main() {
 			die("%v", err)
 		}
 		fmt.Printf("job store ready at %s\n", agentjob.DataDir())
+	case "fixnow":
+		if err := cmdFixNow(openStore(), args); err != nil {
+			failErr(err)
+		}
+	case "hold":
+		if len(args) != 2 {
+			die("hold <id> <reason>")
+		}
+		if err := openStore().Hold(args[0], args[1]); err != nil {
+			failErr(err)
+		}
+		fmt.Printf("held %s\n", args[0])
 	case "add":
 		store := openStore()
 		if err := cmdAdd(store, args, os.Stdin); err != nil {
@@ -1355,6 +1367,9 @@ func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error)
 			}
 		}
 		d := effectiveDriver(j)
+		if fixNowOnIGPU(store, j, driverUpMemo) {
+			d = agentjob.DriverIGPU
+		}
 		if lane != "" && laneOf(d) != lane {
 			exclude[j.ID] = true
 			continue
@@ -1583,6 +1598,9 @@ func cmdDriver(store *agentjob.Store, w io.Writer, args []string) error {
 	d, reason, err := agentjob.ResolveDriver(j.Driver, noCloudFlag(), j.HasTag(photo.Tag))
 	if err != nil {
 		return fmt.Errorf("job %s: %w", id, err)
+	}
+	if err == nil && d == agentjob.DriverLocal && fixNowOnIGPU(store, &j, driverUp) {
+		d, reason = agentjob.DriverIGPU, agentjob.ReasonEngineDown
 	}
 	// Third field is the job's own spec driver, so a caller that overrides
 	// the decision (the owner's answer at the "Who runs it?" prompt) can
@@ -1972,7 +1990,13 @@ func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	ownerFilter := fs.String("owner", "", "only jobs owned by this user")
 	stateFilter := fs.String("state", "", "only jobs in this status (ready, parked, waiting, …)")
-	asJSON := fs.Bool("json", false, "print a JSON array (lite fields, no instructions) — the stable machine contract")
+	// The title rides inside .spec.title, not at the top level: the row's
+	// shape is the jobs table's and may not change without a version bump
+	// (see "The JSON contract" below). Saying so here is the whole fix —
+	// an improve round read the top-level keys, found no title, and filed
+	// the job as "the list carries no title" (jobs-list-title-field,
+	// 2026-12-22) when 2558 of 2627 jobs had one all along.
+	asJSON := fs.Bool("json", false, "print a JSON array (lite fields, no instructions; the job's title is at .spec.title) — the stable machine contract")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
