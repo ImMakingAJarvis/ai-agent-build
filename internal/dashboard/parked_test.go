@@ -143,3 +143,39 @@ func TestHeldCountSplitsParked(t *testing.T) {
 		t.Fatalf("Total = %d, want 4 (held must not double count)", c.Total())
 	}
 }
+// TestParkedPageLabelsUntitledSideTask: a side-task parked with its parent
+// carries no title, and the row must not print a blank line under the id
+// link — it names the parent job instead.
+func TestParkedPageLabelsUntitledSideTask(t *testing.T) {
+	srv, _ := newImprovementsServer(t)
+	st := jobStore(t, srv)
+	if _, err := st.Ingest(agentjob.Spec{ID: "side-parent", Title: "the parent job",
+		Instructions: "x", Owner: agentjob.DefaultOwner}); err != nil {
+		t.Fatal(err)
+	}
+	// spawn_task's shape: the brief, no title, and the parent it came from.
+	if _, err := st.Ingest(agentjob.Spec{ID: "side-child", Instructions: "Fix side-task.",
+		ParentID: "side-parent", Owner: agentjob.DefaultOwner}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetStatus("side-child", agentjob.State{Status: agentjob.Parked}); err != nil {
+		t.Fatal(err)
+	}
+
+	page := srv.parkedPage(httptest.NewRequest("GET", "/parked", nil))
+	if page.Err != "" {
+		t.Fatalf("page error: %s", page.Err)
+	}
+	if len(page.Rows) != 1 {
+		t.Fatalf("rows = %+v, want just the side-task", page.Rows)
+	}
+	if got, want := page.Rows[0].Title, "side-task of the parent job"; got != want {
+		t.Errorf("Title = %q, want %q", got, want)
+	}
+
+	w := httptest.NewRecorder()
+	srv.handleParkedPage(w, httptest.NewRequest("GET", "/parked", nil))
+	if !strings.Contains(w.Body.String(), "side-task of the parent job") {
+		t.Errorf("parked page missing the side-task label:\n%s", w.Body.String())
+	}
+}

@@ -60,6 +60,8 @@ involved):
 - `!photo <prompt>` — generate a photo with the local art model.
 - `!photoassist <prompt>` — photo with iterative prompt assistance.
 - `!photocheck <prompt>` — generate, critique, improve the prompt, regenerate.
+- `!photonow <prompt>` / `!photoassistnow <prompt>` — the "now" variants:
+  top priority, preempting the running round (like `!fixnow`).
 
   **Attach an image to any of these** and the photo becomes the
   reference: the generation routes to the reference-capable model
@@ -70,6 +72,10 @@ involved):
 - `!fixnow <title…>` — a fix that runs before anything else: interrupts the
   running round and queues the job at the top of the fix band. The cut-off
   job's context is saved (Redis, 24 h TTL) so it resumes right after the fix.
+  It also cuts short any wait of the loop between rounds, and runs on the
+  iGPU model when the brain is swapped out, held or down. The watchdog and
+  agent-run trigger the same thing (`jarvis-jobs fixnow`) when the queue or a
+  swap is stuck.
 - `!igpu <task…>` — queue a task straight onto the **iGPU worker** (the
   small always-on model). The recovery command for when the 4090 brain is
   down or held for a game. See "`!igpu`" below.
@@ -86,6 +92,12 @@ involved):
 - `!keepgoing on` / `!keepgoing off` — NoBrakes keep-going switch (a failed
   auto job notifies without pausing autonomous execution). See
   docs/nobrakes/redis.md.
+- `!review <pr> <reviewer>` / `!review-release <pr>` — request a review of
+  an open PR (`!review 268 sonnet`) or release a held Fable review.
+  See docs/review-bot.md.
+
+The NoBrakes switches also answer to the underscored spellings
+(`!auto_mode`, `!full_auto`, `!keep_going`).
 
 The full reference — daemon commands, plain-language (Hermes) actions,
 checkpoint buttons, access levels — is in docs/system-frame.md §3.

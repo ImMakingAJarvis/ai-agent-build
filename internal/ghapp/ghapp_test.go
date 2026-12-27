@@ -349,3 +349,57 @@ func TestTokenReadOnlyConfDir(t *testing.T) {
 		t.Errorf("API hits = %d, want 4 (two mints of installation + access token)", hits)
 	}
 }
+
+// TestTokenMintNilClient is the regression test for the github-poller
+// crash loop of 2026-12-21: main.newSource calls Token with a nil
+// *http.Client, and on the mint path (no cached token) getInstallationID
+// called hc.Do on the nil receiver, panicking the whole service before
+// it ever reached "ready". Token must treat nil as http.DefaultClient.
+func TestTokenMintNilClient(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	keyPEM := pem.EncodeToMemory(&pem.Block{
+		Type:  "RSA PRIVATE KEY",
+		Bytes: x509.MarshalPKCS1PrivateKey(priv),
+	})
+	if err := os.WriteFile(filepath.Join(dir, "key.pem"), keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "env"), []byte("GHAPP_ID=12345\nGHAPP_ORG=testorg\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/orgs/testorg/installation":
+			json.NewEncoder(w).Encode(map[string]any{"id": 7})
+		case "/app/installations/7/access_tokens":
+			exp := time.Now().UTC().Add(1 * time.Hour)
+			json.NewEncoder(w).Encode(map[string]any{
+				"token":      "ghs_nil_client_token",
+				"expires_at": exp.Format(time.RFC3339),
+			})
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+	cfg.APIBase = ts.URL
+
+	tok, err := cfg.Token(context.Background(), nil) // nil client: must not panic
+	if err != nil {
+		t.Fatalf("Token with a nil client: %v", err)
+	}
+	if tok != "ghs_nil_client_token" {
+		t.Errorf("got token %q, want %q", tok, "ghs_nil_client_token")
+	}
+}

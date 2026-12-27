@@ -1,33 +1,19 @@
-# chat-1798251681-3fcd — offline Deepseek reviewer
+# Round notes — improveplan-imp-20261212-297e7f
 
 ## Decisions
-
-- Chose a plan-only handoff rather than an unsafe one-round reviewer rewrite.
-- Proposed a local OpenAI-compatible backend, fixed worktree tools, and an
-  explicit network allowlist; no generic shell, web tool, or cloud fallback.
-- Kept GitHub credentials worker-side and merge owner-controlled.
-- Reused the existing Deepseek planner and its planning window.
+- PR #358 already supplies the live approval page and decide API; this round changes only the stale documentation heading.
+- Phase 2 is marked built 2026-12-12 with the LAN URL; Phase 2b remains scheduled/pending.
 
 ## Discoveries
-
-- `review.local` is declared but refused by `cmd/review-worker`; no local PR
-  consumer exists in compose.
-- The `local` reviewer alias maps to Sonnet, so routing must use the full
-  Deepseek model id.
-- The planner engine is planning-window-only and cannot serve reviews beside
-  the resident brain.
-- The planner was enabled with Deepseek as default but initially idle.
+- `origin/main` still had the old heading despite merged PR #358.
+- The live page returned HTTP 200 and exposed Approve/Reject controls.
+- PR #922 is open and MERGEABLE; build, vet, and the full Go test suite passed.
+- The pre-existing handoff was from another chat-catchup round; its “no state” and “bot was down” wording was stale.
 
 ## Gotchas
-
-- The first run-now POST was refused while the planner still reported zero
-  pending plans; retrying after its state refresh returned `{"ok":true}`.
-- A local model alone does not prevent internet access; shell/web/HTTP tools
-  must be removed or mediated.
-- No code, compose, or spec changes were made in this round.
+- Keep `notes/**` out of the feature PR; conversation and standing notes remain working-tree only.
+- No service restart is needed for this documentation-only change.
 
 ## Left
-
-- Verify the planner window and actual Deepseek plan run.
-- Implement the restricted reviewer, add tests/spec updates, and open its PR.
-- Live reviewer and blocked-network checks are NOT VERIFIED LIVE.
+- Phase 2b digest line remains scheduled/pending.
+- Owner review and merge of PR #922 remain.

@@ -195,7 +195,7 @@ func daemonHandler(d *chat.Discord, deps *botDeps, u users.User) func(chat.Incom
 				// it at the top of the fix band, then write the
 				// !fixnow restart signal so the running round is cut off
 				// and its context saved for the re-run (fixnow.go).
-				id, err := enqueueFromChat(in, agentjob.ClassFix, title, body, fixNowJobPriority)
+				id, err := enqueueFromChat(in, agentjob.ClassFix, title, body, fixNowJobPriority, agentjob.TagFixNow)
 				if err != nil {
 					_ = d.Notify(ctx, "Could not enqueue: "+err.Error())
 					return

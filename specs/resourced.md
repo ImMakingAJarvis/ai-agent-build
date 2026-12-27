@@ -72,6 +72,10 @@ depends_on:
   reads the local queue through the agentjob store — running/ready counts
   from `Store.List`, a ready job's wait from `Store.ReadySince(id)` (its
   state.json mtime; card pgq-8) — never by stat-ing the store's files.
+  Photo-tagged jobs are excluded even when their spec driver is local:
+  they run `jarvis-photo` as code and wait for `image.generate`, not on
+  the brain. The `jarvis-swap` round guard applies the same exclusion,
+  so a photo executor cannot deadlock the window it is waiting for.
 - **Game watchdog**: a Steam game revokes GPU leases and swaps the brain
   out; a Sunshine desktop stream does not.
 - **Build-slot pool** (card lw-4): a `brain-slot` device whose count is
