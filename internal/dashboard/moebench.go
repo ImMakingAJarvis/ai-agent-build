@@ -107,9 +107,9 @@ type moeOllama struct {
 // score on each benchmark, and whether the score was measured on this box or
 // taken from the vendor's own table.
 type moeQuality struct {
-	Model         string
-	ThisBox       bool // true → we ran it; false → vendor/model-card number
-	Cells         []string
+	Model   string
+	ThisBox bool // true → we ran it; false → vendor/model-card number
+	Cells   []string
 }
 
 // moeQuant is one published quant/pack and whether it fits a 24 GB card.
@@ -121,26 +121,25 @@ type moeQuant struct {
 	Detail string
 }
 
-// moeMistral is the Mistral 5 Nano section. Every number in it is published
-// (model card, Unsloth's quant table, the Strata v0.2.36 release notes); the
-// only on-box measurement is the brain's decode speed, which is there for
-// comparison. Nothing has been benchmarked on this card yet — Status says so.
+// moeMistral is the Mistral 5 Nano section. Its numbers are published (model
+// card, Unsloth's quant table, the Strata v0.2.36 release notes) unless a row
+// says "measured here" (jarvis-benchrun #9 and #11, specs/engine.md).
 type moeMistral struct {
-	Name     string
-	Meta     string
-	Status   moeAttempt // the "not measured here" callout
-	Speedup  moeTable   // vendor throughput, Compact vs Ultra
-	Against  moeTable   // decode vs the brain, measured and vendor side by side
-	Quality  moeTable   // published benchmark scores
-	Quants   []moeQuant
-	Verdict  string
-	BenchJob string
+	Name    string
+	Meta    string
+	Status  moeAttempt // the measured-here callout
+	Speedup moeTable   // vendor throughput, Compact vs Ultra
+	Against moeTable   // decode vs the brain, measured and vendor side by side
+	Quality moeTable   // published benchmark scores
+	Quants  []moeQuant
+	Verdict string
 }
 
 // moeBench is everything the /benchmarks page renders.
 type moeBench struct {
 	Tiles   [][2]string
 	Runs    []benchRunRow // live bench-worker results (see benchruns.go)
+	Bench   benchState    // the 4090 benchmark runner (see benchrunstate.go)
 	Ollama  moeOllama
 	Qwen    moeModel
 	Glm     moeModel
@@ -408,16 +407,12 @@ func moeBenchData() moeBench {
 		Name: "Mistral 5 Nano — NemoChonk-Nano-95B-A7B, on a 24 GB 4090",
 		Meta: "MoE · 95.2B total / 6.7B active · MXFP4 native · 1M ctx · released 2026-12-16",
 		Status: moeAttempt{
-			Title: "Not measured on this box yet",
-			Body: "Every throughput and quality number in this section is published — the model " +
-				"card, Unsloth's quant listings and the Strata v0.2.36 release notes (2026-12-20) — " +
-				"not a run here. No engine on this machine can load the model: the live brain is " +
-				"Strata 0.2.29, whose KNOWN_ARCHS has no nemochonk, and both pinned llama.cpp builds " +
-				"predate src/models/nemochonk.cpp. The live bench is queued as job " +
-				"bench-mistral5nano-4090 (status: skipped) and needs two owner decisions: the Strata " +
-				"0.2.36 upgrade and a manual swap window. Until it runs, the registry entry stays " +
-				"enabled: false. Treat anything quoted as a measured Mistral result on this box as " +
-				"unverified — see docs/benchmarks/mistral-5-nano-24gb-eval.md for the full sourcing.",
+			Title: "Measured here, and the live brain since 2026-12-22",
+			Body: "jarvis-benchrun #9 (nano-compact, 2026-12-22): ~131-169 tok/s writing with DMTP-5, " +
+				"coding battery 5/5 exercises and 86/86 checks. The Qwen4 brain it replaced ran in the same " +
+				"window (#11): ~267-330 tok/s and the same 5/5, 86/86. A battery run is one sample. The " +
+				"other throughput and quality numbers in this section are published, not runs here — see " +
+				"the Mistral 5 Nano 24 GB evaluation under docs/benchmarks/ for the sourcing.",
 		},
 		Speedup: moeTable{
 			Caption: "Strata packs, vendor-measured on an RTX 4090 24 GB (CUDA 12.8, 128K ctx, greedy)",
@@ -430,19 +425,20 @@ func moeBenchData() moeBench {
 				"less RAM. Both verified to 512K context with zero OOM: Compact 184.4 tok/s, Ultra 133.7 with DMTP-5.",
 		},
 		Against: moeTable{
-			Caption: "Decode against the brain — the one measured-here number is marked",
+			Caption: "Decode against the previous brain — measured-here rows are marked",
 			Headers: []string{"Model", "Decode", "Context", "Source"},
 			Rows: [][]string{
-				{"Qwen4-35B-A3B IQ4_XS (the brain)", "381 tok/s", "256K", "measured here, 2026-12-21 (indicative — the round was on the engine at the time)"},
+				{"Qwen4-35B-A3B IQ4_XS (the previous brain)", "267-330 tok/s", "256K", "measured here, 2026-12-22 (jarvis-benchrun #11)"},
+				{"Mistral 5 Nano Compact + DMTP-5", "131-169 tok/s", "256K", "measured here, 2026-12-22 (jarvis-benchrun #9)"},
 				{"Mistral 5 Nano Compact + DMTP-5", "210 tok/s", "512K", "vendor"},
 				{"Mistral 5 Nano Ultra + DMTP-5", "140 tok/s", "512K", "vendor"},
 				{"Mistral 5 Nano Compact, no drafter", "115 tok/s", "512K", "vendor"},
 			},
-			Footnote: "The trade: ~1.8× slower decode for 1.45× the intelligence index and 1.75× the FrontierCode score.",
+			Footnote: "The trade: about half the decode speed for 1.45× the intelligence index and 1.75× the FrontierCode score.",
 		},
 		Quality: moeTable{
 			Caption: "Published quality (Artificial Analysis, via the model card, Nano at effort max)",
-			Headers: []string{"Benchmark", "Mistral 5 Nano", "GLM-5.3-Flash", "Qwen3.8-Flash-Next", "The brain (Qwen4-35B-A3B)"},
+			Headers: []string{"Benchmark", "Mistral 5 Nano", "GLM-5.3-Flash", "Qwen3.8-Flash-Next", "Previous brain (Qwen4-35B-A3B)"},
 			Rows: [][]string{
 				{"Intelligence Index v5.0.2", "35.7", "–", "28.2", "24.7"},
 				{"FrontierCode 2.0-AA", "28.2", "18.8", "27.1", "16.1"},
@@ -450,21 +446,20 @@ func moeBenchData() moeBench {
 				{"AA-Briefcase v1.1", "54.6", "–", "53.2", "49.4"},
 				{"Coding Agent Index v2.1", "31.1", "36.8", "–", "–"},
 			},
-			Footnote: "Nano beats the brain on every intelligence row, but not GLM-5.3-Flash, which is " +
+			Footnote: "Nano beats the previous brain on every intelligence row, but not GLM-5.3-Flash, which is " +
 				"already parked in the registry. Best small coding model here, not the best one we could run.",
 		},
 		Quants: []moeQuant{
 			{Name: "UD-IQ2_XXS (unsloth)", Size: "26.8 GB", Fits: "no", State: "crit", Detail: "Already over the card before a KV page; Unsloth's own floor is 32–48 GB of RAM+VRAM."},
 			{Name: "UD-Q4_K_XL (unsloth)", Size: "53.4 GB", Fits: "no", State: "crit", Detail: "98.28% top-1, KLD 0.0016 — the quality reference, 2.2× the card."},
 			{Name: "UD-Q8_K_XL (unsloth)", Size: "58.0 GB", Fits: "no", State: "crit", Detail: "Lossless; needs 64 GB+."},
-			{Name: "Compact (strata-engine)", Size: "35.5 GiB", Fits: "yes", State: "good", Detail: "Hot experts in VRAM, the rest cached in system RAM. KLD 0.0418, top-1 94.58%. Pulled and SHA-256 verified to /mnt/data2t/mistral-5-nano/."},
+			{Name: "Compact (strata-engine)", Size: "35.5 GiB", Fits: "yes", State: "good", Detail: "Hot experts in VRAM, the rest cached in system RAM. KLD 0.0418, top-1 94.58%. Pulled to the data2t drive and SHA-256 verified."},
 			{Name: "Ultra (strata-engine)", Size: "47.2 GiB", Fits: "yes", State: "good", Detail: "KLD 0.0097, top-1 98.25% — quality at a 25% decode cost. Not pulled."},
 			{Name: "+ DMTP5 drafter", Size: "1.00 GiB", Fits: "yes", State: "good", Detail: "Extends the native 3-token MTP head to 5 steps, bit-exact greedy output. Worth its 1 GiB: 115 → 210 tok/s. Pulled and verified."},
 		},
 		Verdict: "No GGUF quant fits 24 GB — the smallest published is 26.8 GB. The pick is Strata's " +
 			"Compact pack, sized for VRAM+RAM rather than VRAM alone (this box: 24 GB card, 122 GB RAM). " +
-			"It is in the registry as mistral-5-nano with enabled: false until it is benched and wins.",
-		BenchJob: "bench-mistral5nano-4090",
+			"That pack is the live brain.",
 	}
 
 	return moeBench{
@@ -480,7 +475,7 @@ func moeBenchData() moeBench {
 		Mistral: mistral,
 		Sources: []string{
 			"docs/moe-benchmark.md",
-			"docs/benchmarks/mistral-5-nano-24gb-eval.md",
+			"docs/benchmarks/ — the Mistral 5 Nano 24 GB evaluation",
 			"docs/benchmarks/qwen38-flash-next-results.md",
 			"docs/benchmarks/qwen38-flash-next-vram-sweep-100mb.md",
 			"docs/benchmarks/qwen38-flash-next-vram-sweep-150mb.md",
@@ -496,11 +491,16 @@ func moeBenchData() moeBench {
 
 // handleMoeBenchPage serves GET /benchmarks: the full MoE benchmark report
 // (fixed data transcribed from docs/moe-benchmark.md and docs/benchmarks/)
-// plus the live "Recent bench.run results" section — a bounded scan of the
-// bench-worker artifact index.json files under benchArtifactsDir().
+// plus two live sections — "Recent bench.run results", a bounded scan of
+// the bench-worker artifact index.json files under benchArtifactsDir(), and
+// the run-a-benchmark section of the 4090 benchmark runner
+// (templates/benchrun.html, benchrunstate.go).
 func (s *Server) handleMoeBenchPage(w http.ResponseWriter, r *http.Request) {
 	data := moeBenchData()
 	data.Runs = loadBenchRuns(benchArtifactsDir(), 12)
+	// The runner section (templates/benchrun.html) draws itself from this
+	// state and then keeps it fresh from the JSON endpoints.
+	data.Bench = s.benchState()
 	var buf bytes.Buffer
 	if err := s.tmpl.ExecuteTemplate(&buf, "moebench", data); err != nil {
 		http.Error(w, "render error", http.StatusInternalServerError)

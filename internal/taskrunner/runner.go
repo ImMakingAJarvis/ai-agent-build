@@ -685,13 +685,17 @@ func (r *Runner) notesTail(path string) string {
 	return tail(strings.Join(lines, "\n"), 6000)
 }
 
+// cardPromptOpening is the first line of every card prompt; loopdTitle
+// recognises it and titles the task by the card instead.
+const cardPromptOpening = "Complete exactly one task card from an approved plan."
+
 // prompt assembles the executor's context: the card, the file list, the
 // plan, the recent notes, and — from attempt two on — the previous
 // attempt's check output (the "feed the errors back" retry contract).
 func (r *Runner) prompt(epic, card *plane.WorkItem, task *planworker.Task,
 	plan, notes string, attempt int, prev string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Complete exactly one task card from an approved plan.\n\n")
+	fmt.Fprintf(&b, "%s\n\n", cardPromptOpening)
 	fmt.Fprintf(&b, "Epic: %s\nTask %d: %s\n\n", epic.Name, card.SequenceID, card.Name)
 	fmt.Fprintf(&b, "What to build:\n%s\n\n", task.Description)
 	if len(task.Files) > 0 {

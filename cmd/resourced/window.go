@@ -89,6 +89,10 @@ type SwapRunner interface {
 	// engine the window starts; empty = jarvis-swap's own default
 	// (VOICE_CALL_ENGINE, else moshi).
 	OpenVoice(ctx context.Context, reason, engine string, maintain time.Duration) error
+	// OpenPlanning runs `jarvis-swap out --planning --reason <r> --maintain
+	// <dur> --force`: the brain goes out and the planner engine's container
+	// starts. It returns before that engine has loaded its model.
+	OpenPlanning(ctx context.Context, reason string, maintain time.Duration) error
 	// Close runs `jarvis-swap in --reason <r>` and blocks until the
 	// brain is back (started, healthy, real completion check).
 	Close(ctx context.Context, reason string) error
@@ -131,6 +135,10 @@ func (r *shellSwapRunner) OpenGame(ctx context.Context, reason string) error {
 
 func (r *shellSwapRunner) OpenVoice(ctx context.Context, reason, engine string, maintain time.Duration) error {
 	return r.run(ctx, voiceOutArgs(reason, engine, maintain)...)
+}
+
+func (r *shellSwapRunner) OpenPlanning(ctx context.Context, reason string, maintain time.Duration) error {
+	return r.run(ctx, "out", "--planning", "--reason", reason, "--maintain", formatMaintain(maintain), "--force")
 }
 
 // voiceOutArgs is the jarvis-swap argv for a voice window; --voice-engine
@@ -495,6 +503,10 @@ type windowController struct {
 	voiceSince time.Time
 	voiceUntil time.Time
 
+	// planningUntil is the open planning window's time limit (planning.go).
+	// Under mu; a restart drops it and the watchdog deadline remains.
+	planningUntil time.Time
+
 	// now is the controller's clock (tests substitute a fixed one).
 	now func() time.Time
 
@@ -652,6 +664,10 @@ func (wc *windowController) tick(ctx context.Context) {
 		wc.openGauge.Set(1)
 		return
 	}
+	if open && slices.Contains(forCaps, planningWindowTag) {
+		wc.tickPlanning(ctx, forCaps, openedAt)
+		return
+	}
 	// The depth snapshot covers every catalog capability (EVB-30: the
 	// dashboard's per-capability depth comes from here, not from a
 	// second management-API call); the decision's watched set is the
@@ -779,7 +795,9 @@ func (wc *windowController) closeWindow(ctx context.Context, reason, cls string)
 	// loads; the workers re-ask on their own poll tick (queued while the
 	// brain is home, granted in the next window). The brain's standing
 	// lease and the needs-brain-out=false capabilities (llm.small) keep
-	// theirs. If the close then fails, the window is still open and the
+	// theirs while they fit beside it; once the brain is back and they do
+	// not, GET /state marks them reclaim and the workers yield when idle.
+	// If the close then fails, the window is still open and the
 	// re-asks are granted again — the revocation self-heals.
 	if wc.revoke != nil {
 		for _, lease := range wc.revoke(wc.caps) {

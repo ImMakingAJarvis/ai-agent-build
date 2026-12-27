@@ -1,5 +1,7 @@
 # DeepSeek-V4.1-Flash as the local planner (Xolotl)
 
+**Replaced** by docs/planning-window.md; the weights were deleted on 2026-12-22.
+
 Runbook for the engine Nathan picked on 2026-12-21: **Xolotl** (the
 Indras-Mirror Strata fork) serving **ISTA-DASLab
 DeepSeek-V4.1-Flash-1017-GSQ-RCO IQ2_XXS / 2.00 bpw** — 257 GB — as the
@@ -24,12 +26,13 @@ set at 40.2 tok/s decode (141 tok/s at a 1.2K prompt, 615 at 4.6K) with
 
 | What | Where |
 | --- | --- |
-| Source + engine | `/mnt/data2t/v41-xolotl/xolotl-src` (engine `engine-dsv41/0.1.59-linux-x86_64-cuda-cuda13/strata-dsv41`) |
-| Weights | `/mnt/data2t/v41-xolotl/Xolotl-data/models/deepseek-v4.1-flash-IST-DAS-2.00bpw/` |
-| Pack | `/mnt/data2t/v41-xolotl/Xolotl-data/packs/deepseek-v4.1-flash-ist-das-2.00bpw/` |
-| Server config | `xolotl-src/strata-deepseek-v4.1-flash-ist-das-2.00bpw.json` |
-| Logs / pid | `~/.local/share/jarvis/dsv41/` |
-| Control | `scripts/dsv41-planner` (`status`, `preflight`, `start`, `stop`, `smoke`) |
+| Source + engine | `/mnt/data2t/v41-xolotl/xolotl-src` (engine `engine-dsv41/0.1.59-linux-x86_64-cuda-cuda13/strata-dsv41`) — present |
+| Weights (the 4 IQ2_XXS shards) | `/mnt/data2t/v41-xolotl/Xolotl-data/models/deepseek-v4.1-flash-IST-DAS-2.00bpw/` — **gone, 2026-12-22** |
+| Shared weights (Engram, drafter, vision tower) | `/mnt/data2t/v41-xolotl/Xolotl-data/models/deepseek-v4.1-flash-shared/` — present, 112 GB |
+| Pack (8.6 MB index, cannot load without the shards) | `/mnt/data2t/v41-xolotl/Xolotl-data/packs/deepseek-v4.1-flash-ist-das-2.00bpw/` |
+| Server config | `xolotl-src/strata-deepseek-v4.1-flash-ist-das-2.00bpw.json` — present |
+| Logs / pid | `~/.local/share/jarvis/dsv41/` — **absent: the server has never started** |
+| Control | `scripts/dsv41-planner` (`status`, `preflight`, `packinfo`, `start`, `stop`, `smoke`) |
 
 Port **11437**, loopback only. Not 8080 (the dashboard); 11434/11435/11436 are
 the brain, the iGPU helper and FreeToken. The engine has no API key, so it is
@@ -57,20 +60,73 @@ The download is resumable and SHA-256 checked; setup then builds the pack
 (`pack_gguf.py --engram --engram-meta --dspark-gguf`, no `--skip-tensors`, no
 `--dense-override` — those pack without an error and give garbage), copies
 `data/dsv41/profile-2.00.bin` in as `expert-profile.bin`, and runs
-`strata-dsv41 --pack-info`.
+`strata-dsv41 --pack <pack> --pack-info` (the pack path is an argument — bare
+`--pack-info` prints the usage line and exits 0, so it passes while checking
+nothing; `scripts/dsv41-planner packinfo` is the same call, and it decides).
 
 **It landed 2026-12-21 16:14** (log `setup-iq2xxs-20261221b.log`): 4 IQ2_XXS
 shards (138 GB) + the Engram (111 GB) + the DSpark drafter (8 GB) + the vision
 tower `mmproj-BF16.gguf` (0.97 GB), every file SHA-256 verified; the pack holds
 48,786 tensors, Engram 2 layers × 24 hash columns, the drafter and the picture
-tower, and `--pack-info` reported every file present. The config setup wrote
+tower, and `packinfo` reported every file present. The config setup wrote
 has port **11437**, `--max-context 8192`, `--dspark auto --dspark-conf 0.65`,
-`--vision on`, `engine_ready_s: 3600`. `scripts/dsv41-planner preflight` passes
-everything except the two card checks — the brain is up and holds 23.6 GB of
-the 24 — which is exactly what the swap window is for.
+`--vision on`, `engine_ready_s: 3600`. At that moment
+`scripts/dsv41-planner preflight` passed everything except the two card checks —
+the brain was up and held 23.6 GB of the 24 — which is exactly what the swap
+window is for.
+
+**The pack was re-verified 2026-12-21** with `scripts/dsv41-planner packinfo`,
+which needs no card and so runs in any round, brain included:
+
+    no GPU kernel: none (every tensor is a device type)
+    files: 7, all present and long enough
+
+plus 40 layers × 384 experts (6 picks a token), 132.1 GB of experts at 1.94
+bpw, the 110.81 GB Engram and the 7.97 GB MTP head accounted for, and
+`tensors.txt` holding 48,786 tensors over 7 `file` lines (48,793 lines). The
+four IQ2_XXS shards each carry the `.done` marker setup writes after its
+SHA-256 check. What is **not** verified is the part that needs the card: no
+completion has ever been served by this engine on this box.
 
 The 16-token Paris test was **skipped** (`STRATA_DSV41_NO_SMOKE=1`): it needs
 the card, so it belongs to the window round, not to the install.
+
+## Correction (2026-12-22): it is not installed, and it never ran
+
+Everything above was true on 2026-12-21. It is not true now. Audited live:
+
+| Claim above | Live box, 2026-12-22 |
+| --- | --- |
+| "4 IQ2_XXS shards (138 GB)" in `models/deepseek-v4.1-flash-IST-DAS-2.00bpw/` | **the directory is gone.** `models/` holds only `deepseek-v4.1-flash-shared/`; its mtime is 2026-12-22 00:21 |
+| "`--pack-info` reported every file present" | **exit 2**: `7 of 7 files missing or short: this pack cannot load (build it again, or point model_dir at the weights)` |
+| 257 GB on disk | **113 GB** under `/mnt/data2t/v41-xolotl` — the shared Engram (111 GB), drafter (8 GB) and vision tower, minus nothing |
+| "preflight passes everything except the two card checks" | preflight passed — **and that was the bug** |
+| the planner has run | it has not: `~/.local/share/jarvis/dsv41/` does not exist, so no server ever started |
+
+Two things to carry forward.
+
+**1. A pack is an index, not a copy of the weights.** `tensors.txt` names the
+source GGUF shards and the engine reads the tensors from them at start-up; the
+pack directory itself is 8.6 MB of metadata (`ds4.txt`, `tensors.txt`,
+`expert-profile.bin`, `tokenizer/`). Deleting the shards leaves that metadata
+intact, so *any* check that only lists pack files passes on a pack that cannot
+load. The old preflight did exactly that, which is why a broken install looked
+ready. `preflight` and `status` now ask the engine
+(`strata-dsv41 --pack <pack> --pack-info`, ~0.1 s, metadata only, safe with the
+brain resident) and report `[FAIL] pack cannot load` with its verdict.
+
+Do not re-download them: this planner was replaced on 2026-12-22 by the one in
+`docs/planning-window.md`.
+
+**2. The RAM budget does not fit alongside the brain.** `setup.sh --check` sized
+this box at "RAM: 123 GB … 123 GB of RAM keeps all 112 GB of the CPU's experts
+cached" — i.e. the engine wants ~112 GB of host RAM for the CPU side's 13,022
+routed experts, on a machine with 122.7 GiB total. With the brain resident the
+box shows 55–67 GiB available, and 45 containers are up. So a swap window that
+only stops the brain is **not** enough: the engine would decode the experts it
+cannot hold off the NVMe, far below the 40 tok/s reference. The preflight RAM
+gate now reports the design number (warn below 112 GiB, fail below a 40 GiB
+floor) instead of passing at the old `RAM_FREE_GIB=20`.
 
 ## Serving it (needs the 4090, so a swap window)
 
@@ -80,6 +136,7 @@ one on the **igpu** driver (2026-12-21, answering q-23e6e554): the iGPU helper
 runs on the Ryzen's integrated GPU and is untouched by the 4090, and an igpu
 round is allowed to open and close the window by hand. The whole window:
 
+    scripts/dsv41-planner packinfo         # before the window: the pack is good
     jarvis-swap handoff                    # "In flight" + "First thing on return"
     jarvis-swap out                        # the brain stops (~2 min bracket)
     scripts/dsv41-planner preflight        # pack, config, port 11437 free, card free, RAM free

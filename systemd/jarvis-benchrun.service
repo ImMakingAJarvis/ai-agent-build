@@ -10,8 +10,10 @@ ConditionPathExists=!/var/lib/jarvis/benchrun.disabled
 Type=simple
 User=agent
 Group=agent
-WorkingDirectory=/home/agent/ai-agent-build
-Environment=BENCHRUN_REPO=/home/agent/ai-agent-build
+# The deploy tree: a detached origin/main checkout, moved forward by
+# jarvis-repo-refresh. Never the working checkout (feature branch, no bench/).
+WorkingDirectory=/home/agent/deploy/ai-agent-build
+Environment=BENCHRUN_REPO=/home/agent/deploy/ai-agent-build
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/usr/local/bin/jarvis-benchrun serve
 # A stop must let the runner bring the brain back: signal it alone first,

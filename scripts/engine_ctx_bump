@@ -39,6 +39,10 @@ notify() { jarvis-discord notify "$1" >/dev/null 2>&1 || log "discord notify fai
 [[ -r "$KEY_FILE" ]] || { log "FATAL: Strata API key not readable at $KEY_FILE"; exit 1; }
 KEY="$(tr -d '[:space:]' < "$KEY_FILE")"
 command -v docker >/dev/null || { log "FATAL: docker not on PATH"; exit 1; }
+# This script re-creates the container as the Qwen4 brain. With any other
+# brain running it would swap the model, so it refuses.
+fam=$(docker inspect jarvis-engine --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null | sed -n 's/^FAMILY=//p')
+[[ "$fam" == "qwen4-35b-a3b" ]] || { log "FATAL: the brain is ${fam:-not running}, not qwen4-35b-a3b; change CONTEXT in docker-compose.yml instead"; exit 1; }
 
 job_status() {
   local f="$HOME/.local/share/jarvis/jobs/$JOB_ID/state.json"

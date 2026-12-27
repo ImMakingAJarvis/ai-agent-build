@@ -20,6 +20,9 @@ depends_on:
 
 ## Purpose
 
+**Replaced on 2026-12-22** by specs/engine-tandem-planner.md; its weights are
+deleted. Kept until `scripts/dsv41-planner` is removed.
+
 The local **planner** candidate Nathan picked on 2026-12-21
 (job `xolotl-dsv41-serve-1`): **DeepSeek-V4.1-Flash-1017**, IST-DASLab's
 `GSQ-RCO` **IQ2_XXS / 2.00 bpw** set, served by **Xolotl** — the Indras-Mirror
@@ -31,12 +34,29 @@ it puts ~2,338 of the 15,360 routed experts (≈20 GB) on the card, caches the
 other 112 GB in host RAM and reads the 111 GB Engram n-gram table straight off
 the SSD. `setup.sh --check` on this box says the 2.00 bpw set fits.
 
-**Status: installed and packed, not serving.** The 257 GB set landed on
-2026-12-21 (SHA-256 checked by setup), the pack is built and
-`strata-dsv41 --pack-info` reports every file present. `status: disabled`
-until the first live run in a swap window — which needs the whole card, and
-the brain holds 23.6 GB of its 24 — turns it on, and the vram/ram numbers in
-`config/models.yaml` are measured then, not before.
+**Status: NOT installed — the weight set is gone. Scripted, indexed, never
+run.** The 257 GB set did land on 2026-12-21 and setup SHA-256-checked it, but
+the 138 GB of IQ2_XXS shards under `models/deepseek-v4.1-flash-IST-DAS-2.00bpw/`
+were deleted on 2026-12-22, when this planner was replaced. What is left on `/mnt/data2t` is
+113 GB — the shared Engram, drafter and vision tower — and an 8.6 MB pack.
+
+**A pack is an index, not a copy of the weights.** `tensors.txt` names the
+source GGUF shards and the engine reads the tensors from them at start-up, so
+the pack's own metadata (`ds4.txt`, `tensors.txt`, `expert-profile.bin`,
+`tokenizer/`) survives the deletion of the shards and looks complete. The
+engine's own verdict on the live box, with the brain resident:
+
+    strata-dsv41 --pack <pack> --pack-info
+    7 of 7 files missing or short: this pack cannot load (build it again, or
+    point model_dir at the weights)                       # exit 2
+
+`scripts/dsv41-planner preflight` and `status` now run that check instead of
+only listing the metadata files, so this state reports `[FAIL] pack cannot
+load` rather than a green. Before 2026-12-22 the pack check was metadata-only
+and passed on exactly this broken state.
+
+Getting it running again would need the 138 GB of shards re-downloaded and the
+pack rebuilt. `status: disabled` stays.
 
 It is a host process started on demand, so `kind: cli` — no container and no
 systemd unit on purpose: a unit would let something start a 20 GB-VRAM engine
@@ -49,8 +69,12 @@ while the brain is still holding the card, and the two cannot share it.
   model name. Loopback only: it has no auth, so it is never bound to the LAN.
 - Thinking is on by default; `reasoning_effort: "none"` or
   `chat_template_kwargs.enable_thinking: false` turns it off.
-- Managed by `scripts/dsv41-planner` (`status`, `preflight`, `start`, `stop`,
-  `smoke`). Port 8080 is the dashboard's — never use it here.
+- Managed by `scripts/dsv41-planner` (`status`, `preflight`, `packinfo`,
+  `start`, `stop`, `smoke`). Port 8080 is the dashboard's — never use it here.
+- `packinfo` is the engine's own `strata-dsv41 --pack <pack> --pack-info`:
+  host only, no device, no weights, so it runs with the brain resident. The
+  raw binary needs `--pack`; bare `--pack-info` prints the usage line and
+  exits 0, which looks like a pass and checks nothing.
 
 ## Configuration
 
@@ -87,6 +111,7 @@ while the brain is still holding the card, and the two cannot share it.
 
 No container, no unit — a host process started by hand inside a swap window:
 
+    scripts/dsv41-planner packinfo      # the pack, any round (no card needed)
     scripts/dsv41-planner preflight     # pack, config, port, card, RAM
     scripts/dsv41-planner start         # refuses while the brain is up
     scripts/dsv41-planner stop
@@ -103,6 +128,13 @@ even with `--no-start`; see Failure modes). It resumes and SHA-256-checks.
 
 ## Verify live
 
+**Before anything else, check the install is still intact** — the pack is an
+index into the shard GGUFs, so the weights can vanish while every pack file is
+still there, and nothing else on this service notices:
+
+    scripts/dsv41-planner preflight        # "[FAIL] pack cannot load" = the shards are gone
+    du -sh /mnt/data2t/v41-xolotl          # ~257 GB installed, 113 GB = shards deleted
+
 From the host, with the engine up (this is the check that turns `status`
 active):
 
@@ -110,7 +142,17 @@ active):
     curl -s http://127.0.0.1:11437/v1/chat/completions -H 'Content-Type: application/json' \
       -d '{"model":"x","messages":[{"role":"user","content":"What is the capital of France?"}]}'
 
-and, with the card free and the server stopped, the pack test — the reply must
+and the pack itself, which needs no card and so is checkable in any round:
+
+    scripts/dsv41-planner packinfo         # exit 0 = every file present, every
+                                           # tensor a device type
+
+Last run 2026-12-21 with the brain resident: `no GPU kernel: none`,
+`files: 7, all present and long enough`, 48,786 tensors + 7 `file` lines
+(48,793 lines in `tensors.txt`), 132.1 GB of experts at 1.94 bpw over
+40 layers × 384 experts with 6 picks a token.
+
+With the card free and the server stopped, the pack test — the reply must
 name Paris:
 
     scripts/dsv41-planner smoke
@@ -131,8 +173,21 @@ loopback and has no API key, so the dashboard container cannot reach it.
 - **The port is 8080 by default** — the dashboard's. Always pass `--port`.
 - **A pack built with `--skip-tensors` or `--dense-override` loads and answers
   garbage.** The IST-DAS recipe is `pack_gguf.py --engram --engram-meta
-  --dspark-gguf` and nothing else; `--pack-info` plus the Paris test is the
+  --dspark-gguf` and nothing else; `packinfo` plus the Paris test is the
   check.
+- **Bare `strata-dsv41 --pack-info` (no `--pack`) prints the usage line and
+  exits 0.** It reads as a pass and verifies nothing; the engine takes the pack
+  path as an argument. `scripts/dsv41-planner packinfo` owns the invocation.
+- **The shard GGUFs can be deleted and the pack still looks whole.** The pack
+  is an index (`tensors.txt` names the source shards); its 8.6 MB of metadata
+  survives, so a file-listing check passes on a pack that cannot load. This
+  happened on 2026-12-22 (138 GB deleted). `preflight` and
+  `status` now run `strata-dsv41 --pack-info` for this; do not add a check that
+  only lists pack files.
+- **Host RAM is the tighter budget, not VRAM.** The engine wants ~112 GB for the
+  CPU side's experts on a 122.7 GiB machine; a swap window that only stops the
+  brain leaves 55–67 GiB, and the rest is decoded off the NVMe. `preflight`
+  warns below 112 GiB and fails below the 40 GiB floor.
 - **Loading takes minutes** (`engine_ready_s: 3600`): the first experts are
   read from the SSD. A `start` that looks stuck is usually still loading.
 - Reference speed on an RTX 4090 + 128 GB RAM (one user report, not measured

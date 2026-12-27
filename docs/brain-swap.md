@@ -1,6 +1,6 @@
 # Brain swap — the photo-window runbook
 
-How the Jarvis brain (Strata, qwen4-35b-a3b MoE, `127.0.0.1:11434`) gets out of the
+How the Jarvis brain (Strata, `specs/engine.md`, `127.0.0.1:11434`) gets out of the
 way of photo generation, and comes back picking up right where it left
 off. Tooling: `scripts/jarvis-swap` (installed at `/usr/local/bin/
 jarvis-swap`). A short version of the protocol lives in the agent's
@@ -48,11 +48,12 @@ swap` is that something; the watchdog's maintenance mode is the failsafe.
   /var/lib/jarvis/resourced.disabled`.
 - **Photo executor** = `jarvis-photo make --job <id>` (`cmd/jarvis-photo`),
   run by the agentjob Runner for photo-tagged jobs (no model round). It
-  is self-sufficient: it starts the art service if it is down, waits for
-  the model to load, generates (the PNG is saved to disk and in the
-  gallery at the same time), delivers to Discord, and queues the job's
-  optional follow-up (`photos/<id>.followup`) as a new job with the
-  image path.
+  publishes `image.generate` and waits for the worker; the window
+  controller starts art and bench, so the executor never loads art while
+  the brain holds the 4090. The worker generates (the PNG is saved to disk
+  and in the gallery at the same time), the executor delivers to Discord,
+  and queues the job's optional follow-up (`photos/<id>.followup`) as a
+  new job with the image path.
 - **Watchdog maintenance mode** = `jarvis-watchdog maintain <dur>
   [reason]` (45s|30m|2h|seconds). While unexpired, brain restarts are
   skipped; **at expiry the brain is re-armed even if the whole window
@@ -213,19 +214,21 @@ are parked across the window, so the bracket carries them:
 
 ## Failure modes — all bounded, none lose the brain
 
-- **A photo job fails** (keepgoing off → the worker autopauses): the
-  batch drains, so the window controller closes it on the next tick —
+- **A photo job fails** (the worker notifies; `full_auto` stays on, and
+  keepgoing off pauses only `auto_mode`): the batch drains, so the window
+  controller closes it on the next tick —
   there is no swap-in job to strand. Fix or requeue the photo job; the
   next tick with a ready photo batch opens a fresh window. (Manual
   bracket: the swap-in job is stranded — `jarvis-jobs skip <swap-in
   id>`, then a fresh window.)
 - **The photo run fails** (art service down or the model never loads
-  within the executor's wait): the job fails → autopause → the batch
-  drains and the deadline re-arms the brain. Same recovery as a failed
-  photo job.
+  within the executor's wait): the job fails → autopause/failnote, with
+  `full_auto` left on → the batch drains and the deadline re-arms the brain.
+  Same recovery as a failed photo job.
 - **The iGPU helper dies mid-window** (manual bracket only: the
   swap-out/swap-in jobs are real igpu model rounds): the igpu round
-  fails → autopause → the deadline re-arms the brain. Same recovery.
+  fails → autopause/failnote, with `full_auto` left on → the deadline
+  re-arms the brain. Same recovery.
 - **A local job is queued mid-window**: `jarvis-jobs next` skips it
   (brain down); it runs after the window. Nothing to do.
 - **The window outlives the maintain deadline** (a manual `--maintain`
@@ -250,15 +253,18 @@ are parked across the window, so the bracket carries them:
   touch it and leaves it to the watchdog.
 - **"The journal has no entry for that restart" usually means the
   journal is in local time, not that the stop bypassed the window.**
-  `swap.log` stamps `date '+%F %T'` — host-local (PST), no offset — while
-  docker, the job store and `resourced.log` (RFC3339 `-08:00`) are UTC.
-  Searching `swap.log` for `17:30–19:30Z` around a `18:35:00Z` container
-  start returns nothing and looks like an unattributed stop; the same
-  restart is at `10:34:57` in the log and is attributed to a closed
-  `image.generate` window (2026-12-21). Read `resourced.log` for the
-  actor, or add the offset, before calling anything a bypass. The machine
-  panel labels the parsed stamp "(host-local time, not UTC)" for this
-  reason; writer-side fix is proposal imp-20261212-7aa5cb.
+  `swap.log` now stamps `date '+%Y-%m-%dT%H:%M:%S%z'` — host-local wall
+  time with a numeric offset. Legacy lines have no offset; docker and the
+  job store use RFC3339 UTC, while `resourced.log` carries an offset.
+  Searching legacy
+  `swap.log` lines for `17:30–19:30Z` around a `18:35:00Z` container start
+  returns nothing and looks like an unattributed stop; the same restart is
+  at `10:34:57` in the log and is attributed to a closed `image.generate`
+  window (2026-12-21). Read `resourced.log` for the actor, or apply the
+  legacy host-local assumption, before calling anything a bypass. The
+  machine panel labels legacy parsed stamps "(host-local time, not UTC)"
+  and localises zoned stamps from `data-at`; the writer-side fix is
+  imp-20261212-7aa5cb.
 
 ## Invariants
 
@@ -268,7 +274,9 @@ are parked across the window, so the bracket carries them:
   swap-out job runs on the iGPU — so at the moment the brain stops, no
   brain round is in flight. `jarvis-swap out` enforces this
   mechanically: it aborts if a round other than its own is running, and
-  a run with no round at all needs `--force`.
+  a run with no round at all needs `--force`. Photo-tagged jobs are code
+  executors, not brain rounds, so they are excluded from this guard even
+  when their spec driver is local.
 - **Never run `jarvis-swap out`/`in` from a local (brain) round** — that
   would stop the engine out from under the running session. Only from
   the window controller (between rounds), from an igpu round, or by hand

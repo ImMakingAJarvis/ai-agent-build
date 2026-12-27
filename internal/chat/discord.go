@@ -45,6 +45,16 @@ type Config struct {
 	// run loop monitors this file and pauses the current job when it
 	// appears, so the agent can answer the user immediately.
 	SignalFile string
+	// StateFile turns on DM catch-up (catchup.go): the ID of the last owner
+	// DM handled is kept there, and messages newer than it are fetched and
+	// run when the bot comes back. The path must be a volume of the chat
+	// container, or every redeploy would replay the owner's history. Empty
+	// (the default) leaves catch-up off.
+	StateFile string
+	// CatchUpWindow is how old a caught-up DM may be and still be run;
+	// older ones are counted and reported, never executed. Zero means
+	// DefaultCatchUpWindow.
+	CatchUpWindow time.Duration
 }
 
 type Discord struct {
@@ -57,6 +67,24 @@ type Discord struct {
 
 	mu      sync.Mutex
 	pending []*waiter // oldest first
+
+	// DM catch-up (catchup.go). statePath empty means it is off; fetch is
+	// the session, replaced by a fake in tests; catchMu keeps a Ready and a
+	// Resumed event from paging the same messages at once; seen records the
+	// message IDs already handled so a live event and the catch-up page that
+	// both carry one cannot run it twice.
+	statePath string
+	window    time.Duration
+	fetch     dmFetcher
+	catchMu   sync.Mutex
+	seenMu    sync.Mutex
+	seen      map[string]struct{}
+	seenOrder []string
+	cursorMu  sync.Mutex
+	cursorID  string // in-memory mirror of the cursor file, for the monotonic check
+
+	// now reports the current time for the catch-up age check; tests pin it.
+	now func() time.Time
 
 	// messageHook, if non-nil, is called for every owner DM that is not
 	// consumed by a pending Ask waiter. The daemon can use it to process
@@ -124,11 +152,29 @@ func NewDiscord(cfg Config) (*Discord, error) {
 		return nil, fmt.Errorf("discord: open DM with owner (the bot must share a server with you): %w", err)
 	}
 
-	d := &Discord{cfg: cfg, s: s, dmID: ch.ID}
+	d := &Discord{cfg: cfg, s: s, dmID: ch.ID, fetch: s, seen: map[string]struct{}{}}
+	d.window = cfg.CatchUpWindow
+	if d.window <= 0 {
+		d.window = DefaultCatchUpWindow
+	}
+	if cfg.StateFile != "" {
+		d.statePath = cfg.StateFile
+		// Both events mean the same thing to us: the connection is up and
+		// whatever arrived while it was down is now reachable over REST.
+		s.AddHandler(d.onGatewayReady)
+		s.AddHandler(d.onGatewayResumed)
+	}
 	s.AddHandler(d.onMessage)
 	s.AddHandler(d.onInteraction)
 	return d, nil
 }
+
+// onGatewayReady and onGatewayResumed both kick off a catch-up pass. They
+// exist as separate handlers because discordgo dispatches on the event type
+// (READY, RESUMED), and a reconnect can resume instead of re-identifying.
+func (d *Discord) onGatewayReady(*discordgo.Session, *discordgo.Ready) { d.catchUp() }
+
+func (d *Discord) onGatewayResumed(*discordgo.Session, *discordgo.Resumed) { d.catchUp() }
 
 // Close disconnects from the gateway if Ask opened it.
 func (d *Discord) Close() error {
@@ -229,6 +275,14 @@ func (d *Discord) onMessage(s *discordgo.Session, m *discordgo.MessageCreate) {
 	if m.Author == nil || m.Author.ID != d.cfg.OwnerID || m.ChannelID != d.dmID {
 		return
 	}
+
+	// One ID, one handling. The catch-up page and the live MESSAGE_CREATE
+	// can both carry the same message; whichever gets here second drops.
+	if !d.claim(m.ID) {
+		return
+	}
+	// A live DM is handled too, so the cursor follows it: see markHandled.
+	d.markHandled(m.ID)
 
 	if d.routeAnswer(s, m) {
 		return

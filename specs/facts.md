@@ -79,5 +79,5 @@ only shrinks on future changes.
 ## Failure modes
 
 - Bad `FACTS_FILE`: `Default()` logs to stderr and uses the embedded copy.
-- `brain.slots` is the engine's total (4 on 2026-12-12); loopd uses only
-  slots `[0, 1]` (`config/runtime.yaml`) — the two are different facts.
+- `brain.slots` is the engine's total (1 since 2026-12-22) and must equal
+  the number of `slots` in `config/runtime.yaml`.

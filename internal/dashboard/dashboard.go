@@ -703,6 +703,36 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("DELETE /api/claims", s.requireOwner(s.handleClaimRelease))
 	mux.HandleFunc("GET /logs", s.handleLogsPage)
 	mux.HandleFunc("GET /benchmarks", s.handleMoeBenchPage)
+	// The /benchmarks run-a-benchmark box (benchrunsubmit.go): the reads are
+	// for any logged-in viewer, the two writes — which take the brain off
+	// the 4090 — are owner-only, the same gate as a channel post.
+	mux.HandleFunc("GET /api/benchruns/queue", s.handleBenchQueueJSON)
+	mux.HandleFunc("GET /api/benchruns/results", s.handleBenchResultsJSON)
+	mux.Handle("GET /api/benchruns/logs/{dir}", s.requireOwner(s.handleBenchRunLog))
+	mux.Handle("GET /api/benchruns/live", s.requireOwner(s.handleBenchLive))
+	// The Models section (modelfetch.go). Owner-only: it fills the model drive
+	// and shows its paths.
+	mux.Handle("GET /api/models/library", s.requireOwner(s.handleModelLibrary))
+	mux.Handle("GET /api/models/search", s.requireOwner(s.handleModelSearch))
+	mux.Handle("GET /api/models/files", s.requireOwner(s.handleModelFiles))
+	mux.Handle("POST /api/models/download", s.requireOwner(s.handleModelDownload))
+	mux.Handle("POST /api/models/cancel", s.requireOwner(s.handleModelCancel))
+	mux.Handle("POST /api/benchruns/submit", s.requireOwner(s.handleBenchrunSubmit))
+	mux.Handle("POST /api/benchruns/cancel", s.requireOwner(s.handleBenchrunCancel))
+	// The Planning tab (planningtab.go): the night planner's schedule, queue
+	// and Run now button. Owner only: it takes the brain down.
+	mux.Handle("GET /planning", s.requireOwner(s.handlePlanningPage))
+	// The plan page shows what the night planner wrote for one plan.
+	mux.Handle("GET /planning/plans/{id}", s.requireOwner(s.handlePlanningPlanPage))
+	mux.Handle("GET /planning/plans/{id}/mockups/{page}", s.requireOwner(s.handlePlanningPlanMockup))
+	mux.Handle("GET /api/planning", s.requireOwner(s.handlePlanningJSON))
+	mux.Handle("POST /api/planning/run-now", s.requireOwner(s.handlePlanningRunNow))
+	mux.Handle("POST /api/planning/schedule", s.requireOwner(s.handlePlanningSchedule))
+	mux.Handle("GET /api/mockups", s.requireOwner(s.handleMockupList))
+	mux.Handle("POST /api/mockups", s.requireOwner(s.handleMockupCreate))
+	mux.Handle("POST /api/mockups/{id}/pick", s.requireOwner(s.handleMockupPick))
+	mux.Handle("GET /mockups/{id}/{side}", s.requireOwner(s.handleMockupPage))
+	mux.HandleFunc("GET /stats", s.handleStatsPage)
 	mux.HandleFunc("GET /map", s.handleMapPage)
 	mux.HandleFunc("GET /api/map", s.handleMapAPI)
 	mux.HandleFunc("GET /api/map/health", s.handleMapHealth)
