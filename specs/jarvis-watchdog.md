@@ -96,7 +96,15 @@ then this table is the coverage boundary.
 
 ## Deploy
 
-    scripts/install_watchdog.sh && sudo systemctl restart jarvis-watchdog
+    scripts/install_watchdog.sh
+
+The installer ends with `systemctl restart jarvis-watchdog`, so a re-run
+after a code update applies the new script immediately — `start` behind an
+"already running" guard was a no-op that left the old watchdog serving
+(the #821 class of bug, fixed for github-bridge in PR #876). Restarting
+mid-flight is safe: all watchdog state lives in files under
+`~/.local/state/jarvis/watchdog/`. The manual `&& sudo systemctl restart`
+this line used to carry was a workaround for the guard.
 
 ## Verify live
 
