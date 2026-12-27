@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/infra"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb"
 )
@@ -45,9 +47,27 @@ type statsPanel struct {
 	Err     string
 }
 
+// statsBanner says, above the panels, which source they read and whether
+// that source holds anything. Without it a dark job database renders four
+// honest-but-empty tables that read as "the queue has done nothing", while
+// the file-backed store the queue actually runs on holds thousands of jobs
+// (2026-12-22 audit: postgres jobs 0 rows / job_runs 0 rows, files 2642
+// jobs). The page must not be able to say less than that.
+type statsBanner struct {
+	Class string // "warn" (dark or unreadable) or "ok"
+	Text  string
+}
+
 // statsPage is the template's input.
 type statsPage struct {
-	Panels []statsPanel
+	Banner statsBanner
+	// DBLabel heads the database panels; FileLabel heads the file-store
+	// panels, which are rendered only when the database section cannot
+	// answer (dark or unreadable) — see gatherStats.
+	DBLabel    string
+	FileLabel  string
+	Panels     []statsPanel
+	FilePanels []statsPanel
 }
 
 // statsPanelDefs are the four panels in display order. The query names
@@ -100,7 +120,7 @@ func statsReader(ctx context.Context) (*pgxpool.Pool, error) {
 
 // handleStatsPage serves GET /stats.
 func (s *Server) handleStatsPage(w http.ResponseWriter, r *http.Request) {
-	data := statsPage{Panels: gatherStats(r.Context())}
+	data := s.gatherStats(r.Context())
 	var buf strings.Builder
 	if err := s.tmpl.ExecuteTemplate(&buf, "stats", data); err != nil {
 		http.Error(w, "render error", http.StatusInternalServerError)
@@ -110,16 +130,19 @@ func (s *Server) handleStatsPage(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(buf.String()))
 }
 
-// gatherStats runs the four panel queries. Each panel is independent: a
-// query error (or no pool at all) lands in that panel's Err and the rest
-// still render.
-func gatherStats(ctx context.Context) []statsPanel {
+// gatherStats runs the four database panel queries and, when that section
+// cannot answer, builds the same picture from the file-backed store. Each
+// database panel is independent: a query error (or no pool at all) lands in
+// that panel's Err and the rest still render.
+func (s *Server) gatherStats(ctx context.Context) statsPage {
 	out := make([]statsPanel, 0, len(statsPanelDefs))
+	dbErr := ""
 	for _, d := range statsPanelDefs {
 		p := statsPanel{Title: d.title, Sub: d.sub}
 		sqlText, err := jobdb.Query("stats_" + d.name)
 		if err != nil {
 			p.Err = err.Error()
+			dbErr = err.Error()
 			out = append(out, p)
 			continue
 		}
@@ -127,16 +150,112 @@ func gatherStats(ctx context.Context) []statsPanel {
 		pool, err := statsReader(ctx)
 		if err != nil {
 			p.Err = err.Error()
+			dbErr = err.Error()
 			out = append(out, p)
 			continue
 		}
 		p.Headers, p.Rows, err = runStatsQuery(ctx, pool, sqlText)
 		if err != nil {
 			p.Err = err.Error()
+			dbErr = err.Error()
 		}
 		out = append(out, p)
 	}
-	return out
+
+	page := statsPage{Panels: out, DBLabel: "Jobs database (PostgreSQL, read-only role)"}
+
+	// The file store is the cross-check: the numbers the queue actually
+	// produced, read the same way the queue page reads them.
+	jobs := s.getCachedJobData().agentJobs
+	filePanels := fileStorePanels(jobs, statsWindowStart())
+	fileTotal := len(jobs)
+
+	// Is the database section answering? Unreadable, or readable but empty
+	// (the dark store: the backend is in files mode, so nothing ever wrote
+	// job rows). Either way the four panels above are empty and the page
+	// has to say so instead of leaving four "No rows" tables.
+	var banner statsBanner
+	db := statsDBStatus(ctx)
+	switch {
+	case dbErr != "":
+		banner = statsBanner{Class: "warn", Text: "The jobs database could not be read: " + dbErr +
+			". The panels above are unavailable — they are not evidence that nothing ran. The file store holds " +
+			pluralJobs(fileTotal) + "; the section below counts them."}
+	case db.Empty:
+		banner = statsBanner{Class: "warn", Text: fmt.Sprintf(
+			"The jobs database is reachable but dark (%s). The queue runs in backend mode %q, on the file store, which holds %s — the file-store section below carries the real numbers.",
+			db.Detail, statsBackendMode(), pluralJobs(fileTotal))}
+	default:
+		banner = statsBanner{Class: "ok", Text: fmt.Sprintf(
+			"Reading the jobs database (%s), backend mode %q. The file store holds %s.",
+			db.Detail, statsBackendMode(), pluralJobs(fileTotal))}
+	}
+	page.Banner = banner
+
+	// Only show the file-store section when the database section cannot
+	// answer for the window; a live database already has these numbers.
+	if dbErr != "" || db.Empty {
+		page.FileLabel = "File-backed store (what the queue actually runs on)"
+		page.FilePanels = filePanels
+	}
+	return page
+}
+
+// statsWindowStart is the 30-day window the database panels use, so the
+// file-store cross-check covers exactly the same days.
+func statsWindowStart() time.Time { return time.Now().Add(-30 * 24 * time.Hour) }
+
+// dbStatus is what one probe of the job database says about itself.
+type dbStatus struct {
+	Empty  bool   // answered, but holds no job or run rows at all
+	Detail string // "job_runs 0 rows, jobs 0 rows" or the latest run's day
+}
+
+// statsDBEmpty counts the two tables the panels read. One cheap query, so
+// the page can tell "no runs in the last 30 days" apart from "this
+// database has never been written to" — the two look identical in four
+// empty tables.
+func statsDBStatus(ctx context.Context) dbStatus {
+	pool, err := statsReader(ctx)
+	if err != nil {
+		return dbStatus{Detail: err.Error()}
+	}
+	var jobs, runs int64
+	var latest *time.Time
+	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err = pool.QueryRow(qctx, `SELECT (SELECT count(*) FROM jobs),
+	       (SELECT count(*) FROM job_runs),
+	       (SELECT max(started_at) FROM job_runs)`).Scan(&jobs, &runs, &latest)
+	if err != nil {
+		return dbStatus{Detail: err.Error()}
+	}
+	if jobs == 0 && runs == 0 {
+		return dbStatus{Empty: true, Detail: "job_runs 0 rows, jobs 0 rows"}
+	}
+	if latest != nil {
+		return dbStatus{Detail: fmt.Sprintf("%d runs, latest %s", runs, latest.Format("2006-01-02"))}
+	}
+	return dbStatus{Detail: fmt.Sprintf("%d runs, %d jobs", runs, jobs)}
+}
+
+// statsBackendMode is the store's effective backend mode ("files", "dual",
+// "db", "dbonly"): the reason a dark database may be expected rather than
+// broken.
+func statsBackendMode() string {
+	st, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		return "unknown"
+	}
+	return string(st.Mode())
+}
+
+// pluralJobs renders a job count the way the rest of the UI counts them.
+func pluralJobs(n int) string {
+	if n == 1 {
+		return "1 job"
+	}
+	return strconv.Itoa(n) + " jobs"
 }
 
 // statsNumCols are the columns rendered right-aligned.
@@ -241,4 +360,128 @@ func formatIntervalMicros(micros int64) string {
 	}
 	fmt.Fprintf(&b, "%ds", secs)
 	return b.String()
+}
+
+// fileStorePanels renders the same picture from the file-backed job store
+// — the source the queue page reads and, in backend mode "files" (the
+// default, and what this box runs), the only source anything writes. The
+// database panels mirror these numbers once the job store is migrated;
+// until then they are the page's real answer.
+//
+// Buckets are terminal states by the day the job finished: a job that ran
+// more than once lands once per finished_at, which is what "runs" means
+// here (the same definition job_runs uses).
+func fileStorePanels(jobs []agentjob.Job, since time.Time) []statsPanel {
+	type dayRow struct{ done, failed, skipped, other int }
+	days := map[string]*dayRow{}
+	models := map[string]int{}
+	drivers := map[string]int{}
+	var inWindow int
+
+	for _, j := range jobs {
+		at, ok := parseJobTime(j.FinishedAt)
+		if !ok || at.Before(since) {
+			continue
+		}
+		day := at.Format("2006-01-02")
+		row := days[day]
+		if row == nil {
+			row = &dayRow{}
+			days[day] = row
+		}
+		inWindow++
+		switch j.Status {
+		case agentjob.Done:
+			row.done++
+		case "failed":
+			row.failed++
+		case "skipped":
+			row.skipped++
+		default:
+			row.other++
+		}
+		if m := j.Model; m != "" {
+			models[m]++
+		} else {
+			models["(unknown)"]++
+		}
+		if d := j.RanWith; d != "" {
+			drivers[d]++
+		} else {
+			drivers["(unknown)"]++
+		}
+	}
+
+	out := make([]statsPanel, 0, 3)
+
+	dayPanel := statsPanel{
+		Title: "Runs per day",
+		Sub: fmt.Sprintf("%s finished in the last 30 days, by the day they finished.",
+			strconv.Itoa(inWindow)),
+		Headers: []statsHeader{
+			{Name: "day"}, {Name: "runs", Num: true}, {Name: "done", Num: true},
+			{Name: "failed", Num: true}, {Name: "skipped", Num: true},
+			{Name: "other", Num: true},
+		},
+	}
+	for day, r := range days {
+		total := r.done + r.failed + r.skipped + r.other
+		dayPanel.Rows = append(dayPanel.Rows, []string{
+			day, strconv.Itoa(total), strconv.Itoa(r.done), strconv.Itoa(r.failed),
+			strconv.Itoa(r.skipped), strconv.Itoa(r.other),
+		})
+	}
+	sortStatsRowsByDayDesc(dayPanel.Rows)
+	out = append(out, dayPanel)
+	out = append(out, statsByPanel("Runs per model", models,
+		"Which model ran each job in the window (state.model)."))
+	out = append(out, statsByPanel("Runs per driver", drivers,
+		"Which driver ran each job in the window (state.ran_with)."))
+	return out
+}
+
+// statsByPanel builds one grouped-count table, most common first.
+func statsByPanel(title string, counts map[string]int, sub string) statsPanel {
+	p := statsPanel{
+		Title:   title,
+		Sub:     sub,
+		Headers: []statsHeader{{Name: title[len("Runs per "):]}, {Name: "runs", Num: true}},
+	}
+	for k, n := range counts {
+		p.Rows = append(p.Rows, []string{k, strconv.Itoa(n)})
+	}
+	sort.SliceStable(p.Rows, func(i, j int) bool {
+		a, _ := strconv.Atoi(p.Rows[i][1])
+		b, _ := strconv.Atoi(p.Rows[j][1])
+		if a != b {
+			return a > b
+		}
+		return p.Rows[i][0] < p.Rows[j][0]
+	})
+	if len(p.Rows) > 20 {
+		p.Rows = p.Rows[:20]
+		p.Sub += " (top 20)"
+	}
+	return p
+}
+
+// parseJobTime reads a store timestamp. The store writes RFC3339 with
+// seconds; sub-second and offset variants are accepted so a job from any
+// writer counts, and an unparseable one is dropped rather than guessed at.
+func parseJobTime(s string) (time.Time, bool) {
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339, time.RFC3339Nano, "2006-01-02T15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// sortStatsRowsByDayDesc orders rows whose first cell is a YYYY-MM-DD day,
+// newest first, ties broken by the day itself so the table is stable.
+func sortStatsRowsByDayDesc(rows [][]string) {
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i][0] > rows[j][0] })
 }
