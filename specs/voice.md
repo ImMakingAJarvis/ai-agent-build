@@ -27,6 +27,8 @@ depends_on:
     why: "conversational model during a voice call window (VOICE_CALL_ENGINE=brain)"
   - to: moshi
     why: "live audio bridge (MoshiBridge) during a voice call window (VOICE_CALL_ENGINE=moshi)"
+  - to: voicechat
+    why: "live audio bridge (VoiceChatBridge) during a voice call window (VOICE_CALL_ENGINE=voicechat)"
   - to: resourced
     why: "voice-call window open/close (POST/DELETE /window/voice)"
   - to: livekit
@@ -300,12 +302,21 @@ what the Machines page (`/machines`) names the voice holder by.
   the full-duplex model in the `moshi` container (`MOSHI_URL`, compose
   name `moshi:8998` from inside the network); `brain` = the legacy
   `engine-voice` on :11436 with the STT → LLM → TTS turn path;
-  `voicechat` = NVIDIA VoiceChat in the `voicechat` container (the `voicechat` container, PR #397 / vc-2 — add it to `depends_on` once its spec is on main).
+  `voicechat` = NVIDIA VoiceChat (PR #397 / vc-2) in the `voicechat`
+  container (`VOICECHAT_URL`, compose name `voicechat:8125` from inside the
+  network), same live-bridge shape as moshi.
 - Turns route to the call engine only while `state == active` and
-  `window == "open"` and `call_engine_up()` probes the engine — otherwise
-  normal routing (iGPU fallback while the brain is out). A failed window
-  acquire (409 / resourced unreachable) degrades the call to that same
-  normal routing; the session keeps working without the window.
+  `window == "open"` and `call_engine_up()` reports the turn engine up —
+  otherwise normal routing (iGPU fallback while the brain is out). A failed
+  window acquire (409 / resourced unreachable) degrades the call to that
+  same normal routing; the session keeps working without the window.
+  `call_engine_up()` probes **`VOICE_ENGINE_URL/health`** (engine-voice,
+  :11436) and nothing else, so it is only meaningful for a `brain` call:
+  a moshi or voicechat window starts that container and not engine-voice,
+  which makes it read `false` there even while the live bridge streams.
+  `GET /voice/session`'s `engine_up` is that same probe — for a live
+  engine read `live` instead, and the engine's own readiness from its
+  spec (moshi: `GET /` 200 on :8124; voicechat: `/v1/realtime/health`).
 - **MoshiBridge** (engine=moshi, docs/voice-call.md "Moshi mode"): one
   WebSocket to `MOSHI_URL/api/chat`, opened when the window opens.
   `/voice/ws` binary frames stream to moshi (16→24 kHz linear resample,

@@ -40,7 +40,7 @@ func testFlags(t *testing.T) *nobrakes.Store {
 	return s
 }
 
-func TestCmdAutoPausePausesAndNotifies(t *testing.T) {
+func TestCmdAutoPausePausesAutoModeAndLeavesFullAutoOn(t *testing.T) {
 	newFullAutoRedis(t)
 	// Both switches are on before the failure.
 	flags := testFlags(t)
@@ -61,10 +61,10 @@ func TestCmdAutoPausePausesAndNotifies(t *testing.T) {
 		t.Fatalf("autopause left auto_mode = %q (%v)", v, err)
 	}
 	v, err = flags.GetFullAuto(ctx)
-	if err != nil || v != nobrakes.AutoModeOff {
-		t.Fatalf("autopause left full_auto = %q (%v)", v, err)
+	if err != nil || v != nobrakes.AutoModeOn {
+		t.Fatalf("autopause changed full_auto = %q (%v); it must stay on", v, err)
 	}
-	for _, want := range []string{"auto job that just died", "job-x", "agent exited with status 1", "paused"} {
+	for _, want := range []string{"auto job that just died", "job-x", "agent exited with status 1", "full_auto", "unchanged"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("notification %q missing %q", got, want)
 		}
@@ -115,7 +115,7 @@ func TestCmdAutoPauseMissingJobIsError(t *testing.T) {
 	}
 }
 
-// TestCmdFailNoteNotifiesWithoutPausing pins the keep-going failure path:
+// TestCmdFailNoteNotifiesWithoutPausing pins the no-pause failure path:
 // the owner hears about the failure, but no flag is written — auto_mode
 // and full_auto are left exactly as they were.
 func TestCmdFailNoteNotifiesWithoutPausing(t *testing.T) {
@@ -133,9 +133,8 @@ func TestCmdFailNoteNotifiesWithoutPausing(t *testing.T) {
 	if err := cmdFailNote(store, []string{"job-x"}, func(m string) error { got = m; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	// The failure is named, and the keep-going tail explains what happens
-	// next.
-	for _, want := range []string{"auto job that just died", "job-x", "agent exited with status 1", "Keep going is on"} {
+	// The failure is named, and the notification explains what happens next.
+	for _, want := range []string{"auto job that just died", "job-x", "agent exited with status 1", "no mode flags were changed"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("notification %q missing %q", got, want)
 		}

@@ -31,6 +31,15 @@ func All() []Section {
 					Role:  "planner",
 				},
 				{
+					Key:   "default_designer",
+					Label: "Default designer",
+					Help:  "The model that draws the web pages in a plan (layout, colours, spacing, type, HTML mock-up). Empty: the planner draws them itself.",
+					Type:  plugin.TypeModel,
+					Role:  "designer",
+					// Empty = the planner draws its own pages.
+					Optional: true,
+				},
+				{
 					Key:   "default_executor",
 					Label: "Default executor",
 					Help:  "The model task cards run on, unless the executor policy says otherwise.",
@@ -60,7 +69,7 @@ func All() []Section {
 				},
 			},
 			Keys: []string{
-				"default_planner", "default_executor", "cloud_executor",
+				"default_planner", "default_designer", "default_executor", "cloud_executor",
 				"cloud_tags", "planner_effort",
 			},
 		},

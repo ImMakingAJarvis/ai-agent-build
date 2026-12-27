@@ -42,6 +42,21 @@ models:
     enabled: true
     home_location: gpu
     fallback_location: none
+  - id: resident-b
+    display_name: Resident B
+    location: local
+    engine: openai-compatible
+    endpoint: http://brain
+    served_name: other-family-compact
+    roles: [planner, executor]
+    context_tokens: 262144
+    vram_gb: 22
+    ram_gb: 0
+    thinking: ""
+    cost_per_mtok: 0
+    enabled: true
+    home_location: gpu
+    fallback_location: none
   - id: planner-off
     display_name: Planner Off
     location: local
@@ -263,6 +278,19 @@ func TestRunResidentPlannerNeverSwaps(t *testing.T) {
 	}
 	assertCalls(t, eng.calls, "chat:resident-a")
 	assertCalls(t, eng.loaded, "resident-a-iq4_xs")
+}
+
+// TestRunResidentPlannerServedName: Strata reports Mistral 5 Nano under a name
+// that shares nothing with its registry id; served_name ties them together.
+func TestRunResidentPlannerServedName(t *testing.T) {
+	eng := &stubEngine{loaded: []string{"other-family-compact"}, chatOut: "plan"}
+	h := newTestHandler(t, eng, &stubCloud{})
+
+	if _, err := h.Run(context.Background(), testJob("resident-b")); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	assertCalls(t, eng.calls, "chat:resident-b")
+	assertCalls(t, eng.loaded, "other-family-compact")
 }
 
 // TestRunResidentPlannerNotServed: when the engine does not serve the

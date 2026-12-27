@@ -3,7 +3,8 @@
 // in Redis. When it is "on", a failed auto-executed job does NOT pause
 // autonomous execution: the owner is still notified, auto_mode/full_auto
 // stay as they are, and the agent-run loop moves on to the next ready job.
-// When "off" (default), an auto failure trips autopause as usual.
+// When "off" (default), an auto failure trips autopause: it pauses only
+// auto_mode and leaves full_auto unchanged, so full auto keeps running.
 //
 // Like the other switches it is the operator's manual override and works
 // at any time, including mid-round. Unlike !fullauto it never wakes the
