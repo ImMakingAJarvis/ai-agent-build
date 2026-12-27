@@ -116,6 +116,55 @@ func TestWaitStatusText(t *testing.T) {
 // TestSettingsPage renders GET /settings (pf-2, the plan-flow upgrades):
 // 200, one dropdown option per enabled planner model, no option for a
 // disabled one, and the save form posting to the pf-1 API.
+// An old model name saved in the settings shows as the model it stands for,
+// and a finished download is listed without any other change.
+func TestSettingsPageFollowsModels(t *testing.T) {
+	s := newTestServer(t)
+	entry := func(id, extra string) string {
+		return "  - {id: " + id + ", display_name: " + id + ", location: local, engine: ollama, endpoint: http://x/v1, roles: [planner, executor], context_tokens: 1, vram_gb: 0, ram_gb: 0, thinking: \"\", cost_per_mtok: 0, enabled: true, home_location: gpu, fallback_location: cpu" + extra + "}\n"
+	}
+	dir := t.TempDir()
+	t.Setenv("MODELFETCH_DATA", dir)
+	s.modelsPath = filepath.Join(dir, "models.yaml")
+	s.settingsPath = filepath.Join(dir, "settings.json")
+	for path, doc := range map[string]string{
+		s.modelsPath:   "models:\n" + entry("new-brain", "") + entry("old-brain", ", alias_of: new-brain"),
+		s.settingsPath: `{"default_planner":"old-brain","default_executor":"old-brain","error_fixer":"local"}`,
+		filepath.Join(dir, "library.json"): `{"models":[
+			{"name":"tiny-Q8_0.gguf","size":5,"repo":"a/b","modified":3},
+			{"name":"Big-Q4_K_M.gguf","size":4000000000,"modified":2},
+			{"name":"Big-Q4_K_M.gguf","size":4000000000,"modified":1},
+			{"name":"mmproj-Big.gguf","size":2000000000},
+			{"name":"ggml-vocab-x.gguf","size":5},
+			{"name":"unet.safetensors","size":9000000000}]}`,
+	} {
+		if err := os.WriteFile(path, []byte(doc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, httptest.NewRequest("GET", "/settings", nil))
+	body := w.Body.String()
+	if n := strings.Count(body, `<option value="new-brain" selected>`); n != 2 {
+		t.Errorf("new-brain is selected %d times, want 2 (planner, executor)", n)
+	}
+	if strings.Contains(body, "old-brain") {
+		t.Error("the page still shows the old name")
+	}
+	if !strings.Contains(body, `<option value="local" selected>Local brain`) {
+		t.Error("the local fixer is not selected")
+	}
+	if !strings.Contains(body, "2 on this computer") || strings.Index(body, "tiny-Q8_0.gguf") > strings.Index(body, "Big-Q4_K_M.gguf") {
+		t.Error("want exactly the two language models, newest first")
+	}
+
+	w = httptest.NewRecorder()
+	s.routes().ServeHTTP(w, httptest.NewRequest("GET", "/api/settings/sections", nil))
+	if b := w.Body.String(); w.Code != 200 || strings.Contains(b, "old-brain") || !strings.Contains(b, "new-brain") {
+		t.Errorf("sections: status %d, old name or no new name: %.300s", w.Code, b)
+	}
+}
+
 func TestSettingsPage(t *testing.T) {
 	s := newTestServer(t)
 	doc := `models:

@@ -1,7 +1,7 @@
 ---
 id: github
 name: GitHub
-summary: The repo (ImMakingAJarvis/ai-agent-build) — branches, PRs, the only CI (reel).
+summary: The repo (ImMakingAJarvis/ai-agent-build) — branches, PRs and CI (Go and Python gates).
 group: external
 kind: external
 status: external
@@ -43,10 +43,25 @@ Where every change lands as a PR. The agent authenticates as a GitHub App
 
 ## Deploy
 
-Not deployed from this repo. CI: only `.github/workflows/reel-ci.yml`
-(for `reel/**`) — build, vet, lint, tests with a coverage profile,
-OpenAPI spec validation, a contract test against the running server,
-and a Docker image build (ODO-43); the root module has no CI.
+Not deployed from this repo. Reel and its CI live in `ImMakingAJarvis/Reel`.
+Two CI gates, both on `pull_request` into main:
+
+- `.github/workflows/go-ci.yml` — the root module (`internal/`, `cmd/`,
+  `specs/`): `go build ./...`, `go vet ./...`, `go test ./...`, including the
+  specs tests. No path filter: those tests read docker-compose.yml,
+  `config/facts.yaml` and `systemd/` units even on a docs-only PR, and a
+  skipped gate is worse than a slow one (#820, 2026-12-22). The suite is
+  hermetic on a bare runner — the one live-box probe, `cmd/jarvis-jobs`' lane
+  tests against resourced at 172.17.0.1:9104, was pinned to a dead port in
+  b6225187.
+- `.github/workflows/python-ci.yml` — every tracked `.py`: a
+  `py_compile` syntax gate, then `scripts/ci_pytests.py`, which runs
+  the test files and classifies each outcome pass / skip (died on a
+  third-party `ModuleNotFoundError` the bare runner lacks) / FAIL; only
+  FAIL is red (2026-12-22).
+
+A third workflow, `assign-pr-to-owner.yml`, is not a gate — it requests the
+owner's review on every ready PR.
 
 ## Verify live
 

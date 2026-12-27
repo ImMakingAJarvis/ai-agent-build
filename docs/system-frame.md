@@ -41,7 +41,7 @@ Assistant box (**111.1.2.200**) and Plane (**111.1.2.222:8088**).
    │   • jarvis-voice tool schedule_job (jarvis-jobs add) ───────────────────────┘
    │   • plane-bridge (Plane webhook :8102) ─────────────────────────────────────┘
    │   • NoBrakes nightly (→ agentjob store)
-   │   • enqueue CLI (→ RabbitMQ raw queues)
+   │   • testtools/enqueue test CLI (→ RabbitMQ raw queues)
    │
    │  face:   jarvis-voice 8100/8443 (STT→brain→TTS, PWA /app) ◄─ jarvis_voice HA integration
    │          dashboard 8080 (jobs, kanban API, live streams, Stop/Talk)
@@ -118,12 +118,16 @@ timestamps** — the box is PST).
 | `!photo <prompt>` | Generate a photo with the local art model (brain expands the prompt first — "thinking mind"), send it back as a DM attachment. |
 | `!photoassist <prompt>` | Photo generation with iterative prompt assistance. |
 | `!photocheck <prompt>` | Two passes: generate, critique, improve the prompt, regenerate. |
+| `!photonow <prompt>` / `!photoassistnow <prompt>` | The "now" variants: top priority, preempting the running round (like `!fixnow`). |
 | `!automode on\|off` | NoBrakes nightly switch (auto-enqueue of nightly jobs). Sets `nobrakes:auto_mode` in Redis. |
 | `!fullauto on\|off` | NoBrakes full-auto switch (run every ready job immediately, any time of day). Also starts the agent-run loop if it is stopped. |
 | `!keepgoing on\|off` | Keep-going switch: while on, a failed auto job notifies you instead of pausing autonomous execution. |
+| `!review <pr> <reviewer>` | Request a review of an open PR (`!review 268 sonnet`); the request lands on the reviewer's queue. See docs/review-bot.md. |
+| `!review-release <pr>` | Release a held Fable review. |
 
 The three NoBrakes switches also work **in plain language** ("turn on full
-auto") — they are Hermes mode actions, never queued jobs.
+auto") — they are Hermes mode actions, never queued jobs — and answer to
+the underscored spellings (`!auto_mode`, `!full_auto`, `!keep_going`).
 
 ### 3.2 Brain commands (plain language, via Hermes actions)
 
@@ -179,7 +183,7 @@ Config in `~/.config/jarvis/` (secrets: `discord.env`; multi-bot:
 | Voice ("build me X" — LLM tool `schedule_job`) | **agentjob store** | `jarvis-voice` → `jarvis-jobs add -source voice` |
 | Plane board changes | **agentjob store** | `plane-bridge` (webhook :8102) → `agentjob.Open(DataDir())`; catch-up sync on every start |
 | Dashboard job page (Stop work / Talk box) | job signals | writes `stop-signal` / parks the job; Talk box relays to the running round |
-| `enqueue` CLI, wake bridge | **RabbitMQ raw queues** | `amqp://rabbitmq:5672` → `voice` / `fix` / `coding` / `background` |
+| `testtools/enqueue` test CLI, wake bridge | **RabbitMQ raw queues** | `amqp://rabbitmq:5672` → `voice` / `fix` / `coding` / `background` |
 | NoBrakes nightly (`automode` on) | **agentjob store** | auto-enqueue, at most once per UTC date (`nobrakes:nightly_flag`) |
 | Kanban task with an ID in its title | — | the agent reads the board entry before building (no queue hop) |
 
