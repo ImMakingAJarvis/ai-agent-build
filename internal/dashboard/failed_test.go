@@ -174,3 +174,30 @@ func TestFailedPageRecentTally(t *testing.T) {
 	}
 }
 
+
+// TestFailedPageLabelsUntitledSideTask: a side-task that failed has no title
+// of its own (spawn_task writes ""), so the row names the parent whose tool
+// call it was fixing rather than printing a blank line under the id.
+func TestFailedPageLabelsUntitledSideTask(t *testing.T) {
+	s, _ := newImprovementsServer(t)
+	st := jobStore(t, s)
+	if _, err := st.Ingest(agentjob.Spec{ID: "fix-parent", Title: "the job that broke",
+		Instructions: "x", Owner: agentjob.DefaultOwner}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Ingest(agentjob.Spec{ID: "fix-child", Instructions: "Fix side-task.",
+		ParentID: "fix-parent", Owner: agentjob.DefaultOwner}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetStatus("fix-child", agentjob.State{Status: agentjob.Failed,
+		Error: "exit status 1", FinishedAt: "2026-12-21T00:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+
+	body := failedPageBody(t, s)
+	for _, want := range []string{"fix-child", "side-task of the job that broke"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page missing %q", want)
+		}
+	}
+}

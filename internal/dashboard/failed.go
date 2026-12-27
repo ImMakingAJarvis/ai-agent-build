@@ -130,6 +130,10 @@ func (s *Server) failedPage(r *http.Request) failedPage {
 	now := time.Now()
 	page.StaleDays = failedStaleDays
 
+	// A side-task that failed carries no title (spawn_task writes ""), and
+	// the row would print a blank line under the id link; jobLabel names the
+	// parent job whose tool call it was fixing.
+	titles := jobTitles(jobs)
 	for _, j := range failed {
 		tail, hasTail := failedTail(st, j)
 		evidence[j.ID] = tail
@@ -143,7 +147,7 @@ func (s *Server) failedPage(r *http.Request) failedPage {
 		}
 		page.Rows = append(page.Rows, failedJobRow{
 			ID:         j.ID,
-			Title:      j.Title,
+			Title:      jobLabel(j, titles),
 			Model:      j.Model,
 			Driver:     j.RanWith,
 			FinishedAt: j.FinishedAt,
