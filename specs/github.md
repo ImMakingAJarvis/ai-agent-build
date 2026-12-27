@@ -1,7 +1,7 @@
 ---
 id: github
 name: GitHub
-summary: The repo (ImMakingAJarvis/ai-agent-build) — branches, PRs, the only CI (reel).
+summary: The repo (ImMakingAJarvis/ai-agent-build) — branches, PRs and CI (Go and Python gates).
 group: external
 kind: external
 status: external
@@ -43,8 +43,16 @@ Where every change lands as a PR. The agent authenticates as a GitHub App
 
 ## Deploy
 
-Not deployed from this repo. CI: `.github/workflows/go-ci.yml` gates the
-root module. Reel and its CI live in `ImMakingAJarvis/Reel`.
+Not deployed from this repo. Reel and its CI live in `ImMakingAJarvis/Reel`.
+CI, all on `pull_request` into main:
+
+- `.github/workflows/go-ci.yml` — the root Go module: build, vet, test
+  (including the specs gate); no path filter (PR #820, 2026-12-21).
+- `.github/workflows/python-ci.yml` — every tracked `.py`: a
+  `py_compile` syntax gate, then `scripts/ci_pytests.py`, which runs
+  the test files and classifies each outcome pass / skip (died on a
+  third-party `ModuleNotFoundError` the bare runner lacks) / FAIL; only
+  FAIL is red (2026-12-22).
 
 ## Verify live
 
