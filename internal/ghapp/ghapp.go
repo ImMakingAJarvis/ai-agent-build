@@ -75,6 +75,13 @@ func LoadConfig(dir string) (Config, error) {
 // minutes left, otherwise mints a new one via the GitHub API. The new
 // token is written to the cache file with mode 0600.
 func (c Config) Token(ctx context.Context, hc *http.Client) (string, error) {
+	// Callers may pass nil for "use the default" (github-poller and
+	// review-worker do). A nil *http.Client is not the default — its Do
+	// method dereferences the receiver and panics — so fall back here
+	// instead of at every call site.
+	if hc == nil {
+		hc = http.DefaultClient
+	}
 	now := time.Now().UTC()
 
 	// Try cache first.

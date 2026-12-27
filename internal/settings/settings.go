@@ -28,6 +28,7 @@ import (
 // Settings is the plan-flow defaults document.
 type Settings struct {
 	DefaultPlanner  string   `json:"default_planner"`  // registry id, role planner
+	DefaultDesigner string   `json:"default_designer"` // registry id, role designer: draws the web pages in a plan; "" = the planner does
 	DefaultExecutor string   `json:"default_executor"` // registry id, role executor
 	CloudExecutor   string   `json:"cloud_executor"`   // used when policy says not local
 	CloudTags       []string `json:"cloud_tags"`       // e.g. ["benchmark","self-test","timing"]
@@ -184,24 +185,21 @@ var Efforts = []string{"off", "low", "medium", "high"}
 
 // Default returns the defaults every fresh install starts from.
 //
-// The planner and the executor are both the local brain, qwen4-35b-a3b on
-// Strata (Nathan, 2026-12-13: the default planning worker is local — cloud
-// models are opt-in). Planning ran on claude-opus-5-5 from PR #400
-// (2026-12-12) until then; the brain's registry entry carries the planner
-// role again so this default validates, and the plan worker runs it where
-// it is — Strata serves a fixed model, so no swap and no unload
-// (internal/planworker, residentEngine).
+// Everything is local; cloud models are opt-in (Nathan, 2026-12-13). The
+// planner is the big model that runs in a planning window (specs/planner.md)
+// and, with no designer set, draws its own pages; the executor is the brain,
+// mistral-5-nano on Strata.
 func Default() Settings {
 	return Settings{
-		DefaultPlanner:  "qwen4-35b-a3b",
-		DefaultExecutor: "qwen4-35b-a3b",
+		DefaultPlanner:  "deepseek-v4.1-flash-1214-q2",
+		DefaultExecutor: "mistral-5-nano",
 		CloudExecutor:   "claude-sonnet-5-5",
 		CloudTags:       []string{"benchmark", "self-test", "timing"},
 		PlannerEffort:   "high",
 
 		// The error fixer's STARTING rung (internal/errq Ladder: local →
 		// haiku → sonnet → opus). Local first, for free (2026-12-13).
-		ErrorFixer:        "qwen4-35b-a3b",
+		ErrorFixer:        "mistral-5-nano",
 		ErrorWaitMinutes:  120,
 		ErrorQueueEnabled: true,
 
@@ -350,6 +348,11 @@ func (s Settings) Validate(reg *registry.File) error {
 			return fmt.Errorf("settings: %s must be set", f.field)
 		}
 		if err := CheckRole(reg, f.field, f.id, f.role); err != nil {
+			return err
+		}
+	}
+	if s.DefaultDesigner != "" {
+		if err := CheckRole(reg, "default_designer", s.DefaultDesigner, "designer"); err != nil {
 			return err
 		}
 	}

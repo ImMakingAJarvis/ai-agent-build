@@ -75,6 +75,11 @@ func jobLogFuncs() template.FuncMap {
 		// askedAgo labels how long an open NEEDS-REPLY question has waited;
 		// it lives in the shared map so every page has it.
 		"askedAgo": askedAgo,
+		// displayTitle labels a job whose stored title is empty (the
+		// history store writes a record's title when the round finishes, and
+		// spawn_task side-tasks never carry one) so a table cell is never
+		// blank. Presentation only; the store keeps the empty title.
+		"displayTitle": displayTitle,
 	}
 }
 
