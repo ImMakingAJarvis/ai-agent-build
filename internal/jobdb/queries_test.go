@@ -23,7 +23,11 @@ var wantQueries = []string{
 	"nodes",
 	"stats_by_pool",
 	"stats_by_state",
+	"stats_driver_daily",
 	"stats_duration",
+	"stats_failures_daily",
+	"stats_model_daily",
+	"stats_top_errors",
 }
 
 // explainArgs holds one set of bind values per query so the EXPLAIN

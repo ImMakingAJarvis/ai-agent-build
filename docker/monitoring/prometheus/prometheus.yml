@@ -56,6 +56,12 @@ scrape_configs:
     static_configs:
       - targets: ["jarvis-switchboard:9103"]
 
+  # The PostgreSQL outbox relay (plan task jobsd-service): pending
+  # outbox rows, doorbell publishes, mirror errors, relay pass duration.
+  - job_name: "jobsd"
+    static_configs:
+      - targets: ["jarvis-jobsd:9113"]
+
   # VRAM/RAM ledger (plan task EVB-25): leases per device (count + MB),
   # the wait queue depth, lease decisions and wait times, live capacities.
   - job_name: "resourced"

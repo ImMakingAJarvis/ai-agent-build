@@ -70,7 +70,7 @@ confirmed the leg dead with the host side clean).
 - `/var/lib/jarvis/repos/config` — slug → origin URL, one `slug url` per
   line (`#` comments, blanks skipped). Add a line and the next tick refreshes
   the new slug (the installer bootstraps its mirror on first run).
-  Default slugs: `ai-agent-build`, `odo`.
+  Default slugs: `ai-agent-build`, `odo`, `reel`.
 - `JARVIS_REPOS_ROOT` — overrides the store root for the refresh script
   (default `/var/lib/jarvis/repos`); passed to `jarvis-worktree --repos-root`.
 - `DEPLOY_TREE` — the deploy tree the script moves to `origin/main` after

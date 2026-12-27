@@ -1,5 +1,5 @@
-# Go gate for the main module (internal/, cmd/, specs/). reel-ci.yml only
-# covers reel/**; the main module had no CI, so the gate — go build/vet/test,
+# Go gate for the main module (internal/, cmd/, specs/). Before
+# this the main module had no CI, so the gate — go build/vet/test,
 # including the specs tests that are a hard gate for every PR — ran only
 # when an author or reviewer round remembered to run it locally, and a PR
 # could merge with red `go test ./...`.

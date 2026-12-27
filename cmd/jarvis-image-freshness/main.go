@@ -40,6 +40,7 @@ type Service struct {
 	HasBuild   bool
 	Profiles   bool   // started only on demand: deploy never touches it
 	Command    string // compose command (what the container runs)
+	BuiltBy    string // service whose build: block produces this image, "" when this one builds it (or nothing does)
 }
 
 // Row is the audit result for one service.
@@ -47,6 +48,7 @@ type Row struct {
 	Service      string   `json:"service"`
 	Image        string   `json:"image"`
 	HasBuild     bool     `json:"has_build"`
+	BuiltBy      string   `json:"built_by,omitempty"` // image is built by this service, not this one
 	OnDemand     bool     `json:"on_demand"`
 	ImageID      string   `json:"image_id,omitempty"` // id of the tag's image
 	RunningID    string   `json:"running_image_id,omitempty"`
@@ -118,15 +120,32 @@ func run(tree, project string, asJSON, staleOnly, all bool) error {
 	// Dockerfile texts, read once: they name the COPY'd paths.
 	dftext := map[string]string{}
 
+	// Several services can run one image: the cpu placement of a capability
+	// worker shares its tag with the gpu one (llm-small-worker-cpu runs
+	// jarvis/llm-small-worker:local, built by llm-small-worker-gpu). Only the
+	// builder's compose block says what the image is made of, so a service
+	// without its own build: block inherits the builder's Dockerfile and BIN
+	// — otherwise the audit reads no COPY at all and calls the image
+	// RUNTIME-ONLY, hiding real drift behind "its code is bind-mounted".
+	builders := imageBuilders(svcs, names)
+
 	var rows []Row
 	for _, name := range names {
 		s := svcs[name]
-		if !s.HasBuild {
+		if builder := builders[s.Image]; builder != "" && builder != name {
+			s.BuiltBy = builder
+			if !s.HasBuild {
+				b := svcs[builder]
+				s.Dockerfile, s.Bin = b.Dockerfile, b.Bin
+			}
+		}
+		if !s.HasBuild && s.BuiltBy == "" {
 			if !all {
 				continue
 			}
 		}
-		r := Row{Service: name, Image: s.Image, HasBuild: s.HasBuild, OnDemand: s.Profiles}
+		r := Row{Service: name, Image: s.Image, HasBuild: s.HasBuild,
+			BuiltBy: s.BuiltBy, OnDemand: s.Profiles}
 		if text, err := os.ReadFile(filepath.Join(tree, s.Dockerfile)); err == nil {
 			dftext[name] = string(text)
 		}
@@ -136,8 +155,16 @@ func run(tree, project string, asJSON, staleOnly, all bool) error {
 		r.Container, r.RunningID, r.RunningAt = containerFor(name)
 		sha, when := newestCommit(tree, paths)
 		r.SourceCommit, r.SourceTime = sha, when
+		// The build step belongs to the service that has the build: block;
+		// `build <name>` on a service without one is a no-op that exits 0 and
+		// rebuilds nothing, so naming it here would send the reader to a
+		// command that cannot fix the row.
+		buildSvc := name
+		if s.BuiltBy != "" {
+			buildSvc = s.BuiltBy
+		}
 		r.Rebuild = fmt.Sprintf("docker compose -p %s build %s && docker compose -p %s up -d %s",
-			project, name, project, name)
+			project, buildSvc, project, name)
 		r.RepoCode = repoCode
 		r.Verdict, r.Why = verdict(r, s, cmds)
 		rows = append(rows, r)
@@ -218,6 +245,22 @@ func watch(s Service, dfText string, deps map[string][]string) (paths, cmds []st
 		}
 	}
 	return dedupe(paths), dedupe(cmds), repoCode
+}
+
+// imageBuilders maps an image tag to the service whose build: block produces
+// it. When two services build the same tag the alphabetically first name wins,
+// so the answer is stable across runs.
+func imageBuilders(svcs map[string]Service, names []string) map[string]string {
+	out := map[string]string{}
+	for _, n := range names { // names is sorted
+		s := svcs[n]
+		if s.HasBuild && s.Image != "" {
+			if _, taken := out[s.Image]; !taken {
+				out[s.Image] = n
+			}
+		}
+	}
+	return out
 }
 
 func dedupe(in []string) []string {

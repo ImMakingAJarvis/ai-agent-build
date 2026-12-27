@@ -11,7 +11,9 @@
 #   3. a round that never finishes returns 1 at the deadline (bounded),
 #   4. an igpu round does NOT block the wait (it does not use the brain),
 #   5. an unreadable driver counts as local — when in doubt, the wait
-#      blocks (same rule as the round guard).
+#      blocks (same rule as the round guard),
+#   6. a photo-tagged local code executor does NOT block the wait: it is
+#      not a brain round and must not deadlock the window it awaits.
 # SWAP_WAIT_POLL=1 keeps the polls at one second.
 set -u
 
@@ -30,9 +32,10 @@ export SWAP_WAIT_POLL=1
 
 # The controlled job list: $WORK/running holds the ids of running rounds
 # (one per line, in the shape `jarvis-jobs list running` prints them);
-# $WORK/drivers/<id> holds the spec driver of each (absent = unreadable).
+# $WORK/drivers/<id> holds the spec driver of each (absent = unreadable);
+# $WORK/tags/<id> holds the tags line when the job has one.
 : > "$WORK/running"
-mkdir -p "$WORK/drivers"
+mkdir -p "$WORK/drivers" "$WORK/tags"
 jarvis-jobs() {
   case "${1:-}" in
     list)
@@ -49,6 +52,7 @@ jarvis-jobs() {
       echo "id: $id"
       echo "title: test job"
       [[ -f "$WORK/drivers/$id" ]] && echo "driver: $(cat "$WORK/drivers/$id")"
+      [[ -f "$WORK/tags/$id" ]] && echo "tags: $(cat "$WORK/tags/$id")"
       true
       ;;
     *) return 0 ;;
@@ -100,6 +104,15 @@ printf 'jobD\n' > "$WORK/running"
 wait_for_quiet 2; rc=$?
 [[ "$rc" -eq 1 ]] && ok "an unreadable driver counts as local (blocks)" \
   || bad "an unreadable driver did not block (rc=$rc)"
+
+# 6. A photo-tagged job with a local spec driver runs as code, not on the
+#    brain: it must not block the swap window it is waiting for.
+printf 'jobE\n' > "$WORK/running"
+echo local > "$WORK/drivers/jobE"
+echo photo > "$WORK/tags/jobE"
+wait_for_quiet 2; rc=$?
+[[ "$rc" -eq 0 ]] && ok "a photo-tagged code executor does not block the wait" \
+  || bad "a photo-tagged code executor blocked the wait (rc=$rc)"
 
 echo
 echo "wait_for_quiet: $pass passed, $fail failed"

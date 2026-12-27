@@ -1,0 +1,7 @@
+{
+  "description": "Qwen4-35B-A3B UD-IQ4_XS (the brain model, Strata): speed and the coding battery",
+  "preflight": ["bash", "scripts/bench-qwen-4090.sh", "preflight"],
+  "cmd": ["bash", "scripts/bench-qwen-4090.sh", "run"],
+  "cleanup": ["docker", "rm", "-f", "jarvis-qwen-bench"],
+  "timeout_minutes": 120
+}

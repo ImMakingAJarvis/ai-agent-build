@@ -104,3 +104,83 @@ func otherBrainUse(store *agentjob.Store, id string) string {
 	}
 	return ""
 }
+
+// Dispatch pools (card jobs-lanes-and-next-wait). A pool names the worker
+// class a job needs, and the dispatch contract routes every doorbell to
+// "<pool>.<affinity>" (internal/queue/dispatch.go), so the pool is the
+// half of the routing key a lane decides.
+//
+// The table is the whole of a lane's reach: a lane offers exactly the
+// pools named here, in this order, and nothing else. A pool that is not
+// in the table — a test pool such as pgqtest, or one another machine
+// invented — is never offered to a lane worker, so a stray test publish
+// cannot wake agent-run and take a job off the real queue.
+const (
+	PoolBrain = "brain"
+	PoolIGPU  = "igpu"
+	PoolCloud = "cloud"
+)
+
+// lanePools is the lane→pool table. The unset lane ("") takes every
+// pool: one agent-run, as before the split, serves whatever this machine
+// can run. The local lane takes the two pools that run on this machine;
+// the cloud lane takes only the API drivers.
+var lanePools = map[string][]string{
+	"":        {PoolBrain, PoolIGPU, PoolCloud},
+	laneLocal: {PoolBrain, PoolIGPU},
+	laneCloud: {PoolCloud},
+}
+
+// poolsForLane returns the pools a lane offers, in subscription order.
+// A lane that is not in the table gets nothing: the caller then
+// subscribes to no doorbell rather than guessing at a reach.
+func poolsForLane(lane string) []string { return lanePools[lane] }
+
+// laneServesPool reports whether a lane offers a pool. This is the gate
+// that keeps a pool outside the table — pgqtest above all — away from a
+// lane worker.
+func laneServesPool(lane, pool string) bool {
+	for _, p := range lanePools[lane] {
+		if p == pool {
+			return true
+		}
+	}
+	return false
+}
+
+// laneAffinity is the affinity a lane's worker binds to alongside "any"
+// and its own node when it carries no $JARVIS_NODE. Affinity narrows by
+// device, not by lane — the lane has already narrowed by pool — so a
+// lane whose worker IS this box binds the box affinity (the jobs table
+// default), and a lane with no box of its own takes anything.
+var laneAffinity = map[string]string{
+	"":        "any",
+	laneLocal: "box",
+	laneCloud: "any",
+}
+
+// DefaultAffinityForLane returns the affinity key a lane maps to; the
+// second result is false for a lane that is not in the table. It is what
+// `jarvis-jobs db default-affinity <lane>` prints and what
+// doorbellAffinities subscribes to beside "any" and the node.
+func DefaultAffinityForLane(lane string) (string, bool) {
+	a, ok := laneAffinity[lane]
+	return a, ok
+}
+
+// doorbellAffinities is the set of affinity keys a lane worker listens
+// on, deduplicated and in a fixed order: the catch-all, the lane's
+// default, then this worker's own node. A job published for any of them
+// reaches this worker; a job bound to some other node does not.
+func doorbellAffinities(lane, node string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, a := range []string{"any", func() string { a, _ := DefaultAffinityForLane(lane); return a }(), node} {
+		if a == "" || seen[a] {
+			continue
+		}
+		seen[a] = true
+		out = append(out, a)
+	}
+	return out
+}

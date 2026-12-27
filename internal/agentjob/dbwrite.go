@@ -85,7 +85,7 @@ func (s *Store) DualWrite(jobID string, spec, state []byte, event string, fromSt
 				State:    state,
 				Pool:     "default",
 				Grp:      job.Epic,
-				Affinity: affinityFromJob(job),
+				Affinity: AffinityForJob(job),
 			}
 			if err := jobdb.UpsertJob(ctx, tx, jobRow); err != nil {
 				return s.handleDBError(jobID, "upsert", err)
@@ -112,7 +112,7 @@ func (s *Store) DualWrite(jobID string, spec, state []byte, event string, fromSt
 	}
 
 	// 3. Outbox rows by the four rules.
-	routingKey := affinityFromJob(job) + "." + jobID
+	routingKey := AffinityForJob(job) + "." + jobID
 	s.addOutboxRows(ctx, tx, jobID, job, routingKey)
 
 	// Commit.
@@ -164,9 +164,11 @@ func (s *Store) addOutboxRows(ctx context.Context, q jobdb.Querier, jobID string
 	// by the picker when it unblocks a dependent or frees a slot.
 }
 
-// affinityFromJob returns the job's affinity string (box, photo, igpu,
-// review) without the pool prefix.
-func affinityFromJob(job Job) string {
+// AffinityForJob returns the job's affinity string (box, photo, igpu,
+// review) without the pool prefix — the same value the dual-write stamps
+// into the jobs row's affinity column, and the value the CLI's JSON
+// contract (jarvis-jobs show/list -json) reports.
+func AffinityForJob(job Job) string {
 	if job.HasTag(TagPhoto) {
 		return "photo"
 	}

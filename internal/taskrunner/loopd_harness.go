@@ -305,13 +305,36 @@ func readLoopdToken(path string) (string, error) {
 	return tok, nil
 }
 
-// loopdTitle is the task title: the prompt's first line, clipped to 100
-// chars.
+// loopdTitle is the task title. A card prompt (Runner.prompt) opens with
+// the same instruction line for every card, so its title is the card's
+// name from the "Task <n>: <name>" header. Any other prompt is titled by
+// its first line. Both are clipped to 100 characters.
 func loopdTitle(prompt string) string {
-	line, _, _ := strings.Cut(prompt, "\n")
+	line, rest, _ := strings.Cut(prompt, "\n")
+	if strings.TrimSpace(line) == cardPromptOpening {
+		if name := cardName(rest); name != "" {
+			line = name
+		}
+	}
 	line = strings.TrimSpace(line)
-	if len(line) > 100 {
-		line = line[:100]
+	if r := []rune(line); len(r) > 100 {
+		line = string(r[:100])
 	}
 	return line
+}
+
+// cardName reads the card's name from a card prompt's header: the "Task"
+// line that directly follows the "Epic:" line. Empty when there is none.
+func cardName(header string) string {
+	_, after, ok := strings.Cut(header, "Epic: ")
+	if !ok {
+		return ""
+	}
+	_, after, _ = strings.Cut(after, "\n")
+	task, _, _ := strings.Cut(after, "\n")
+	if !strings.HasPrefix(task, "Task ") {
+		return ""
+	}
+	_, name, _ := strings.Cut(task, ": ")
+	return strings.TrimSpace(name)
 }

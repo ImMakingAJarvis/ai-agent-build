@@ -47,6 +47,10 @@ limit reached, credentials rejected) classifies as
 instead of burning the remaining attempts on the same error. While a game
 runs it pauses `jobs.gpu`.
 
+**Task titles**: the loopd task for a card is titled with the card's name,
+not the prompt's shared opening line, so queued, review and fix jobs can be
+told apart.
+
 **Starved lane** (2026-12-21): the loopd harness also watches for a task
 loopd never started — ready with no ops, no tokens and no round for
 `StarveAfter` (default 10m, below the 45m round bound). That classifies
