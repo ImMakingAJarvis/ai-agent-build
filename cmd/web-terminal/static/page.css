@@ -1,0 +1,22 @@
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: #0d1117; color: #c9d1d9; font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+button, input, textarea { font: inherit; color: inherit; background: #161b22; border: 1px solid #30363d; border-radius: 6px; }
+button { min-height: 40px; padding: 0 12px; touch-action: manipulation; }
+button:active, #ctrl[aria-pressed="true"] { background: #1f6feb; color: #fff; }
+#login { max-width: 360px; margin: 12vh auto 0; padding: 0 20px; }
+#login h1 { font-size: 1.4rem; margin: 0; }
+#login label { display: block; margin: 14px 0; }
+#login input { display: block; width: 100%; padding: 10px; margin-top: 4px; }
+#go { width: 100%; background: #1f6feb; color: #fff; }
+#error { color: #ff7b72; min-height: 1.4em; }
+#app { position: fixed; top: 0; left: 0; right: 0; height: 100dvh; display: flex; flex-direction: column; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+#term { flex: 1; min-height: 0; padding: 4px; overflow: hidden; }
+#status { background: #9e6a03; color: #fff; text-align: center; padding: 6px; }
+#keys { display: flex; gap: 6px; padding: 6px; overflow-x: auto; border-top: 1px solid #30363d; }
+#keys button { flex: none; }
+#sheet { width: min(92vw, 640px); background: #161b22; color: inherit; border: 1px solid #30363d; border-radius: 10px; }
+#sheet p { margin: 0 0 8px; }
+#sheet textarea { width: 100%; height: 45vh; font: 13px/1.4 ui-monospace, Menlo, monospace; background: #0d1117; }
+#sheet div { text-align: right; margin-top: 8px; }
