@@ -84,6 +84,8 @@ func TestHandleKeepGoingOff(t *testing.T) {
 	}
 	if msg := d.lastNotify(); !strings.Contains(msg, "Keep going is OFF") {
 		t.Errorf("confirmation %q should say OFF", msg)
+	} else if !strings.Contains(msg, "auto_mode") || !strings.Contains(msg, "full_auto") {
+		t.Errorf("confirmation %q should describe the auto_mode-only pause", msg)
 	}
 }
 

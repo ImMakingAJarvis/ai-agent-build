@@ -40,6 +40,14 @@ directly (no PR, no merge wait). The slug becomes the job id
 `improve-<slug>`; the job store is the claim ledger (a done job's id is
 never re-queued).
 
+Consumed entries do not stay in the live file: an archive pass moves them
+to `~/.local/share/jarvis/improve/backlog-archive.md` (first pass
+2026-12-22: 280 entries, live file 393→19 lines), so the live file holds
+only open work and a refill round's read stays small. Slugs in the
+archive are still taken — the job store is the ledger; the archive is
+history and a place for refill rounds to check "skip anything already
+covered" (auto-archiving proposed in imp-20261222-d54763).
+
 **Refills repeat forever** (Nathan, 2026-12-12: "as long as there is no
 actual work", improve runs repeat again and again). When the backlog is
 exhausted the top-up queues a new refill job — `improve-refill-
@@ -97,7 +105,7 @@ Lifecycle:
 - The store refuses a second decision (first decision wins) and refuses to
   schedule twice (the job id is the ledger).
 
-### Phase 2 — the approval page (scheduled, not yet built)
+### Phase 2 — the approval page (built 2026-12-12: http://111.1.2.27:8080/improvements; Phase 2b scheduled/pending)
 
 Dashboard `/improvements` (compose service `dashboard`, :8080): list of
 proposals with status filter, the full why/proposal text, and Approve /

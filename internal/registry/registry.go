@@ -15,12 +15,16 @@ import (
 var (
 	Locations     = []string{"local", "cloud"}
 	Engines       = []string{"ollama", "llama.cpp", "vllm", "anthropic", "openai-compatible", "whisper"}
-	Roles         = []string{"planner", "executor", "reviewer"}
+	Roles         = []string{"planner", "designer", "executor", "reviewer"}
 	Placements    = []string{"gpu", "cpu", "igpu", "cloud", "none"}
 	Archs         = []string{"dense", "moe", "looped"}
 	KVTypes       = []string{"f16", "q8_0", "q4_0"}
 	ToolProtocols = []string{"openai", "anthropic", "none"}
 )
+
+// WindowPlanning marks a model that is served only while a planning window is
+// open (specs/planner.md); the queue worker leaves its jobs to the planner.
+const WindowPlanning = "planning"
 
 // Required lists the fields every entry must declare.
 var Required = []string{
@@ -37,6 +41,8 @@ type Model struct {
 	Engine           string   `yaml:"engine"`
 	Endpoint         string   `yaml:"endpoint"`
 	Roles            []string `yaml:"roles"`
+	ServedName       string   `yaml:"served_name,omitempty"` // the name the engine reports in /v1/models when it is not the id or the id plus a suffix
+	AliasOf          string   `yaml:"alias_of,omitempty"`    // the id this entry is only an old name for: it still runs, but pickers offer the target instead
 	ContextTokens    int      `yaml:"context_tokens"`
 	VRAMGB           float64  `yaml:"vram_gb"`
 	RAMGB            float64  `yaml:"ram_gb"`
@@ -52,6 +58,7 @@ type Model struct {
 	ToolProtocol     string   `yaml:"tool_protocol"`    // openai | anthropic | none
 	Start            string   `yaml:"start"`            // command that brings the engine up ("" = always on or not ours to start)
 	Stop             string   `yaml:"stop"`             // command that stops it
+	Window           string   `yaml:"window,omitempty"` // "planning": served only in a planning window (specs/planner.md); "" = whenever its engine is up
 	Device           string   `yaml:"device,omitempty"` // a device id; empty for cloud models and for files that have no devices section
 }
 
@@ -137,6 +144,15 @@ func (f *File) ByRole(role string) ([]Model, error) {
 		}
 	}
 	return out, nil
+}
+
+// Canonical returns the id that id is an old name for (alias_of), or id
+// itself, also when the registry does not have it.
+func (f *File) Canonical(id string) string {
+	if m, ok := f.Get(id); ok && m.AliasOf != "" {
+		return m.AliasOf
+	}
+	return id
 }
 
 // Get returns the entry with the given id, enabled or not. The boolean is
@@ -251,6 +267,9 @@ func (f *File) Validate() error {
 		if m.ToolProtocol != "" && !contains(ToolProtocols, m.ToolProtocol) {
 			problems = append(problems, fmt.Sprintf("unknown tool_protocol %q", m.ToolProtocol))
 		}
+		if m.Window != "" && m.Window != WindowPlanning {
+			problems = append(problems, fmt.Sprintf("unknown window %q", m.Window))
+		}
 		if m.LoadSeconds < 0 {
 			problems = append(problems, "load_seconds must be >= 0")
 		}
@@ -291,6 +310,14 @@ func (f *File) Validate() error {
 			return fmt.Errorf("duplicate model id %q (entries %d and %d)", m.ID, prev+1, i+1)
 		}
 		seen[m.ID] = i
+	}
+	for i, m := range f.Models {
+		if m.AliasOf == "" {
+			continue
+		}
+		if t, ok := f.Get(m.AliasOf); !ok || t.AliasOf != "" {
+			return fmt.Errorf("model %s: alias_of %q is not a model of its own in the registry", label(m.ID, i), m.AliasOf)
+		}
 	}
 	if f.DefaultSplitExecutor != "" {
 		if _, ok := seen[f.DefaultSplitExecutor]; !ok {

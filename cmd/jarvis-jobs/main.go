@@ -34,10 +34,9 @@
 //	                                       take the auto-run marker (at most
 //	                                       one concurrent auto job) and exit 3
 //	                                       while another auto job holds it
-//	jarvis-jobs autopause <id>             an auto job failed: pause
-//	                                       autonomous execution (auto_mode +
-//	                                       full_auto off) and DM the owner the
-//	                                       job and the error
+//	jarvis-jobs autopause <id>             an auto job failed: pause auto_mode
+//	                                       only, leave full_auto unchanged,
+//	                                       and DM the owner the job and error
 //	jarvis-jobs running [clear]            show (or clear) the id of the auto
 //	                                       job that holds the running marker
 //	jarvis-jobs finish <id> <exit-code>    record a round that ran elsewhere (after a reboot)
@@ -86,9 +85,9 @@
 //	jarvis-jobs keepgoing [on|off] NoBrakes: read or set the keep-going
 //	                               flag — on = a failed auto job notifies
 //	                               but does not pause the loop
-//	jarvis-jobs failnote <id>      NoBrakes: an auto job failed under
-//	                               keep-going: DM the owner the job and the
-//	                               error WITHOUT pausing (no flag writes)
+//	jarvis-jobs failnote <id>      NoBrakes: an auto job failed under full
+//	                               auto or keep-going: DM the owner the job
+//	                               and error WITHOUT pausing (no flag writes)
 //	jarvis-jobs audit [n]          NoBrakes: show the last n entries of the
 //	                               auto-execution audit log (default: all);
 //	                               -json prints the raw JSON lines
@@ -156,7 +155,7 @@ func failErr(err error) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs init|list [status]|next [-wait]|nodes|version|purge|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|drain-node|plan-deliver|yield|waiting|wake|db migrate|db status|db replay|db default-affinity|db claim-as|mcp-token")
+		die("usage: jarvis-jobs init|list [status]|next [-wait]|nodes|version|purge|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|hold|add|fixnow|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|drain-node|plan-deliver|yield|waiting|wake|db migrate|db status|db replay|db default-affinity|db claim-as|mcp-token")
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	// The store is opened lazily and never created by a subcommand: only
@@ -185,6 +184,18 @@ func main() {
 			die("%v", err)
 		}
 		fmt.Printf("job store ready at %s\n", agentjob.DataDir())
+	case "fixnow":
+		if err := cmdFixNow(openStore(), args); err != nil {
+			failErr(err)
+		}
+	case "hold":
+		if len(args) != 2 {
+			die("hold <id> <reason>")
+		}
+		if err := openStore().Hold(args[0], args[1]); err != nil {
+			failErr(err)
+		}
+		fmt.Printf("held %s\n", args[0])
 	case "add":
 		store := openStore()
 		if err := cmdAdd(store, args, os.Stdin); err != nil {
@@ -364,7 +375,7 @@ func main() {
 		round := fs.String("round", "", "round label")
 		note := fs.String("note", "", "typed instructions for this round")
 		effort := fs.String("effort", "",
-			"reasoning effort for this round: off, low, medium, high, xhigh, max (default: job spec, else medium)")
+			"reasoning effort for this round: off, low, medium, high, xhigh, max (default: job spec, else high)")
 		auto := fs.Bool("auto", false,
 			"NoBrakes: run under the auto-execution guard (take the running marker; exit 3 while another auto job holds it)")
 		lane := fs.String("lane", "", "dispatch lane running this round: \"\" (agent-run) or cloud (agent-cloud); a lane has its own running marker and signal files")
@@ -804,14 +815,13 @@ func autoFailureMessage(j agentjob.Job) string {
 	return fmt.Sprintf("NoBrakes: auto job %q (%s) failed: %s", j.Title, j.ID, failureReason(j))
 }
 
-// cmdAutoPause is the NoBrakes error path (6/6): an auto-executed job
-// failed, so autonomous execution is paused — auto_mode and full_auto
-// are both set off — and the owner is told on Discord which job failed
-// and why. The pause write is best-effort: a missing or corrupt flag
-// already reads as off in the loop, so even with a dead Redis the system
-// ends up safe, and the notification goes out either way — the owner
-// must hear about the failure. Re-enabling is a deliberate operator act
-// (!automode on / !fullauto on); the feature never re-enables itself.
+// cmdAutoPause is the NoBrakes failure path for an auto-executed job.
+// It pauses only auto_mode (the nightly batch) and deliberately leaves
+// full_auto unchanged, so full auto keeps running after a failure. The
+// owner is told on Discord which job failed and why. The pause write is
+// best-effort; the notification still goes out when Redis is unavailable.
+// Keep-going callers use cmdFailNote instead, which leaves both switches
+// untouched. Re-enabling auto_mode is a deliberate operator act.
 func cmdAutoPause(store *agentjob.Store, args []string, notify func(string) error) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: jarvis-jobs autopause <id>")
@@ -824,28 +834,28 @@ func cmdAutoPause(store *agentjob.Store, args []string, notify func(string) erro
 	if addr := agentjob.StreamAddr(); addr == "off" || addr == "none" {
 		fmt.Fprintln(os.Stderr, "jarvis-jobs: autopause: NoBrakes disabled (JARVIS_REDIS off) — nothing to pause")
 	} else if flags, err := nobrakes.New(addr); err != nil {
-		fmt.Fprintf(os.Stderr, "jarvis-jobs: autopause: redis %s unreachable (%v) — flags left as-is (they read off anyway)\n", addr, err)
+		fmt.Fprintf(os.Stderr, "jarvis-jobs: autopause: redis %s unreachable (%v) — full_auto left as-is\n", addr, err)
 	} else {
 		defer flags.Close()
-		if err := flags.Pause(context.Background()); err != nil {
-			fmt.Fprintf(os.Stderr, "jarvis-jobs: autopause: pause: %v — flags left as-is (they read off anyway)\n", err)
+		if err := flags.SetAutoMode(context.Background(), false); err != nil {
+			fmt.Fprintf(os.Stderr, "jarvis-jobs: autopause: auto_mode pause: %v — full_auto left as-is\n", err)
 		}
 	}
 	msg := autoFailureMessage(j) +
-		" Autonomous execution is paused — auto_mode and full_auto are now off; re-enable with !automode on / !fullauto on."
+		" full_auto was left unchanged; auto_mode pause was requested."
 	if err := notify(msg); err != nil {
 		return fmt.Errorf("discord notify: %w", err)
 	}
-	fmt.Printf("auto mode paused: %s (%s): %s\n", j.ID, j.Title, reason)
+	fmt.Printf("auto failure handled: %s (%s): %s — full_auto unchanged\n", j.ID, j.Title, reason)
 	return nil
 }
 
-// cmdFailNote is the keep-going failure path: an auto-executed job failed
-// but keep_going is on, so autonomous execution is NOT paused — the owner
-// is still told on Discord which job failed and why. It never touches a
-// flag. The failed job stays "failed" in the store (it is not re-picked);
-// the loop moves on to the next ready job. The notification goes out even
-// with a dead Redis — the owner must hear about the failure.
+// cmdFailNote is the no-pause failure path for full auto (and for
+// keep-going): an auto-executed job failed, so autonomous execution
+// continues — the owner is still told on Discord which job failed and why.
+// It never touches a flag. The failed job stays "failed" in the store (it is
+// not re-picked); the loop moves on to the next ready job. The notification
+// goes out even with a dead Redis — the owner must hear about the failure.
 func cmdFailNote(store *agentjob.Store, args []string, notify func(string) error) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: jarvis-jobs failnote <id>")
@@ -855,7 +865,7 @@ func cmdFailNote(store *agentjob.Store, args []string, notify func(string) error
 		return err
 	}
 	msg := autoFailureMessage(j) +
-		" Keep going is on, so autonomous execution continues with the next ready job — say !keepgoing off (or !fullauto off) to stop."
+		"; no mode flags were changed."
 	if err := notify(msg); err != nil {
 		return fmt.Errorf("discord notify: %w", err)
 	}
@@ -1357,6 +1367,9 @@ func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error)
 			}
 		}
 		d := effectiveDriver(j)
+		if fixNowOnIGPU(store, j, driverUpMemo) {
+			d = agentjob.DriverIGPU
+		}
 		if lane != "" && laneOf(d) != lane {
 			exclude[j.ID] = true
 			continue
@@ -1394,9 +1407,10 @@ func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error)
 		}
 		// A benchmark is waiting for, or holding, the 4090
 		// (specs/jarvis-benchrun.md): a new brain round would keep
-		// `jarvis-swap out --wait` from ever finding the queue quiet.
-		if d == "local" && benchHoldActive() {
-			fmt.Fprintf(os.Stderr, "jarvis-jobs: skipping %s — a benchmark wants the 4090 (it stays ready)\n", j.ID)
+		// `jarvis-swap out --wait` from ever finding the queue quiet. The
+		// planner (specs/planner.md) holds rounds the same way.
+		if d == "local" && (benchHoldActive() || planningHoldActive()) {
+			fmt.Fprintf(os.Stderr, "jarvis-jobs: skipping %s — a benchmark or the planner wants the 4090 (it stays ready)\n", j.ID)
 			exclude[j.ID] = true
 			continue
 		}
@@ -1508,14 +1522,20 @@ func gameHoldActive() bool {
 // queue on its own.
 const benchHoldFresh = 2 * time.Minute
 
-func benchHoldActive() bool {
-	p := os.Getenv("JARVIS_BENCH_HOLD_FILE")
+func benchHoldActive() bool { return holdFresh("JARVIS_BENCH_HOLD_FILE", "bench-hold") }
+
+// planningHoldActive is the same marker for the planner: fresh while a
+// planning window is wanted or open.
+func planningHoldActive() bool { return holdFresh("JARVIS_PLANNING_HOLD_FILE", "planning-hold") }
+
+func holdFresh(env, name string) bool {
+	p := os.Getenv(env)
 	if p == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return false
 		}
-		p = filepath.Join(home, ".local", "state", "jarvis", "bench-hold")
+		p = filepath.Join(home, ".local", "state", "jarvis", name)
 	}
 	st, err := os.Stat(p)
 	return err == nil && time.Since(st.ModTime()) < benchHoldFresh
@@ -1578,6 +1598,9 @@ func cmdDriver(store *agentjob.Store, w io.Writer, args []string) error {
 	d, reason, err := agentjob.ResolveDriver(j.Driver, noCloudFlag(), j.HasTag(photo.Tag))
 	if err != nil {
 		return fmt.Errorf("job %s: %w", id, err)
+	}
+	if err == nil && d == agentjob.DriverLocal && fixNowOnIGPU(store, &j, driverUp) {
+		d, reason = agentjob.DriverIGPU, agentjob.ReasonEngineDown
 	}
 	// Third field is the job's own spec driver, so a caller that overrides
 	// the decision (the owner's answer at the "Who runs it?" prompt) can
@@ -2181,7 +2204,7 @@ func cmdAdd(store *agentjob.Store, args []string, stdin io.Reader) error {
 	class := fs.String("class", agentjob.ClassBuild, "fix, build or background (fix runs before build, build before background)")
 	priority := fs.Int("priority", 0, "higher runs first within the class")
 	instructions := fs.String("instructions", "", "job body (default: stdin)")
-	effort := fs.String("effort", "", "reasoning effort: off, low, medium, high, xhigh, max (default medium)")
+	effort := fs.String("effort", "", "reasoning effort: off, low, medium, high, xhigh, max (default high)")
 	depends := fs.String("depends", "", "comma-separated job ids this job waits on (they must be done first)")
 	tags := fs.String("tags", "", "comma-separated tags (nightly: stored parked until the NoBrakes nightly gate enqueues it)")
 	kanbanTask := fs.String("kanban-task", "", "kanban task id this job was created from (NoBrakes: the task's nightly tag then decides auto-eligibility)")
