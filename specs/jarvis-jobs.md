@@ -915,12 +915,18 @@ is the only truth there.
 ## Benchmark hold
 
 `next` hands out no driver-local job while
+`~/.local/state/jarvis/planning-hold` (`JARVIS_PLANNING_HOLD_FILE`, the
+planner) or
 `~/.local/state/jarvis/bench-hold` (`JARVIS_BENCH_HOLD_FILE`) is under 2
 minutes old (specs/jarvis-benchrun.md).
 
 ## Failure modes
 
-
+- `jarvis-jobs fixnow -title T [-instructions I]` is a `!fixnow` without
+  Discord. A job tagged `fixnow` is offered on the iGPU model (reason
+  `engine-down`) when the brain is down, swapped out or held, so it can
+  repair a swap that never brings the brain back. `jarvis-jobs hold <id>
+  <reason>` takes a ready job out of the queue.
 - `jobdb: schema N, need M: run jarvis-jobs db migrate` — a process started
   against a schema behind the version it requires. Run `jarvis-jobs db
   migrate`; nothing migrates itself. A migration that fails halfway leaves

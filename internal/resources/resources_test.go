@@ -105,6 +105,39 @@ func TestCoScheduling(t *testing.T) {
 	}
 }
 
+// TestZeroVRAMOnOvercommittedGPU: the brain comes back over leases granted
+// while it was out, so the free remainder is negative (2026-12-22). Work
+// that needs no VRAM is still granted, on request and from the queue; work
+// that needs some waits.
+func TestZeroVRAMOnOvercommittedGPU(t *testing.T) {
+	l := testLedger()
+	l.RefreshBrainLease(0)
+	if got := l.Request(req("llm-small", DeviceGPU, 5500, 0)); got.Status != Granted {
+		t.Fatalf("worker with the brain out = %q, want granted", got.Status)
+	}
+	hold := l.Request(req("big-ram", DeviceCPU, 0, 131072))
+	if hold.Status != Granted {
+		t.Fatalf("RAM holder = %q, want granted", hold.Status)
+	}
+	waiting := l.Request(req("cpu-waiting", DeviceCPU, 0, 64))
+	if waiting.Status != Queued {
+		t.Fatalf("cpu worker with the RAM pool full = %q, want queued", waiting.Status)
+	}
+	l.RefreshBrainLease(23245) // 23245 + 5500 > 24576
+
+	if got := l.Request(req("jarvis-chat", DeviceGPU, 0, 0)); got.Status != Granted {
+		t.Errorf("0 MB presence lease = %q, want granted", got.Status)
+	}
+	if got := l.Request(req("image-describe", DeviceGPU, 3244, 0)); got.Status != Queued {
+		t.Errorf("worker that needs VRAM = %q, want queued", got.Status)
+	}
+	l.Release(hold.Lease.ID)
+	moved := l.Reevaluate()
+	if len(moved) != 1 || moved[0].Status != Granted || moved[0].Lease.ID != waiting.Lease.ID {
+		t.Errorf("Reevaluate = %+v, want only the cpu worker granted", moved)
+	}
+}
+
 // TestRAMLiveGate is rule 5's RAM half: RAM-only workers (cpu, iGPU) are
 // grantable any time, but their request must also fit the live free-RAM
 // reading (SetLiveFreeRAM) — not the pool alone. Fitting the pool but
@@ -562,6 +595,50 @@ func TestRevokeGPULeasesFor(t *testing.T) {
 	// nil = all: the game path takes even llm.small.
 	if again := l.RevokeGPULeasesFor(nil); len(again) != 1 || again[0].Holder != "small-w" {
 		t.Errorf("nil revoke = %+v, want exactly llm.small left", again)
+	}
+}
+
+// TestReclaimOnOvercommit: the brain comes back over leases granted while
+// it was out (2026-12-22), so State asks workers to hand leases back:
+// newest first, only as many as it takes, never the brain, the voice
+// window, a 0 MB lease or another device.
+func TestReclaimOnOvercommit(t *testing.T) {
+	marked := func(l *Ledger) string {
+		var out []string
+		for _, lease := range l.State().Leases {
+			if lease.Reclaim {
+				out = append(out, lease.Holder)
+			}
+		}
+		return strings.Join(out, ",")
+	}
+	l := testLedger()
+	l.RefreshBrainLease(0)
+	l.SetVoiceLease(1000, "")
+	for _, r := range []Request{
+		req("small", DeviceGPU, 5500, 0),
+		req("describe", DeviceGPU, 3244, 0),
+		req("presence", DeviceGPU, 0, 0),
+		req("cpu", DeviceCPU, 0, 512),
+	} {
+		status(t, l.Request(r), Outcome{Status: Granted})
+	}
+	for _, tt := range []struct {
+		brainMB int64
+		want    string
+	}{
+		{0, ""},
+		{14832, ""}, // exactly full
+		{14833, "describe"},
+		{18076, "describe"},
+		{18077, "small,describe"},
+		{23022, "small,describe"},
+		{0, ""}, // derived on every read: nothing sticks
+	} {
+		l.RefreshBrainLease(tt.brainMB)
+		if got := marked(l); got != tt.want {
+			t.Errorf("brain at %d MB: reclaim = %q, want %q", tt.brainMB, got, tt.want)
+		}
 	}
 }
 

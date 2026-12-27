@@ -48,6 +48,13 @@ switch and how to resume.
 - Weekly audit reports (`notes/audits/audit-*.md`, written by the
   `plugin-weekly-audit` round) are read from the same window and appended
   after the note links.
+- The marker `~/.local/state/jarvis/think-digest.last` is JSON with `epoch`
+  and `seen_hashes` entries (`hash`, `path`, `seen_at`); legacy epoch-only
+  markers remain readable. A missing or invalid marker falls back to 24 h.
+  Idea notes are selected in the epoch window only when their SHA-256 is
+  not already in `seen_hashes`, so an mtime-only notes-only commit does not
+  re-send them. Seen entries are pruned after 30 days, and the marker is
+  written only after a successful notify.
 - The 08:00 digest DM: a done/failed head (the failed line links the queue
   dashboard), up to 8 notes as numbered markdown links to
   `http://111.1.2.27:8080/notes/ideas/<file>` (LAN address only), an
@@ -70,6 +77,9 @@ switch and how to resume.
 ## Failure modes
 
 - New on 2026-11-18; nothing recorded yet.
+- Epoch-only note selection re-sent unchanged notes after notes-only commits
+  bumped their mtimes. Content hashes in the marker prevent that re-send;
+  a failed notify leaves the marker untouched so the notes can be retried.
 - The digest reads `notes/audits/` from the checkout the unit runs in, but a
   weekly-audit round writes its report inside a per-job worktree and
   `copyBackNotes` (internal/agentjob/notes.go) copies only

@@ -187,8 +187,8 @@ func TestDefaultCommandMapsEffort(t *testing.T) {
 	if strings.Contains(joined, "--reasoning-effort") {
 		t.Fatalf("Claude Code 2.1 rejects --reasoning-effort: %s", joined)
 	}
-	if !strings.Contains(joined, "--effort") || !strings.Contains(joined, "medium") {
-		t.Fatalf("unknown coding job should --effort medium: %s", joined)
+	if !strings.Contains(joined, "--effort high ") {
+		t.Fatalf("unknown coding job should --effort high: %s", joined)
 	}
 	off := defaultCommand("local", "do it", "off")
 	if strings.Contains(strings.Join(off.Args, " "), "--effort") {

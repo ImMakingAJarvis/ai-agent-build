@@ -159,15 +159,18 @@
   .plg-switch input { accent-color: var(--green); width: 16px; height: 16px; }
   .plg .plg-save { margin-top: 8px; }
   /* jmc-7: the read-only "Job changes" audit card */
-  .audit { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+  /* narrow screens: the six columns do not fit a phone, so the card scrolls
+     the table horizontally instead of squeezing Job and Result off-screen */
+  .audit-wrap { overflow-x: auto; }
+  .audit { width: 100%; min-width: 620px; border-collapse: collapse; font-size: 0.85rem; }
   .audit th { text-align: left; color: var(--muted); font-size: 0.75rem; font-weight: 500;
               text-transform: uppercase; letter-spacing: 0.04em; padding: 6px 8px;
               border-bottom: 1px solid var(--border); }
   .audit td { padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
   .audit tr:last-child td { border-bottom: none; }
   .audit .at { white-space: nowrap; color: var(--muted); }
-  .audit .caller { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .audit .role { color: var(--muted); font-size: 0.78rem; }
+  .audit .caller { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
+  .audit .role { color: var(--muted); font-size: 0.78rem; white-space: nowrap; }
   .audit .job { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; }
   .audit .op { font-weight: 500; }
   .audit .ok { color: var(--green); }
@@ -212,6 +215,13 @@
       </select>
       <span class="hint">The model a new plan upload assigns the planning round to.</span>
 
+      <label for="f-designer">Default designer</label>
+      <select id="f-designer" name="default_designer">
+        <option value="">The planner itself</option>
+        {{range .Designers}}<option value="{{.Value}}"{{if eq $.Current.DefaultDesigner .Value}} selected{{end}}>{{.Label}}</option>{{end}}
+      </select>
+      <span class="hint">The model that draws the web pages in a plan: layout, colours, spacing, type and a starter mock-up.</span>
+
       <label for="f-executor">Default executor</label>
       <select id="f-executor" name="default_executor">
         {{range .Executors}}<option value="{{.Value}}"{{if eq $.Current.DefaultExecutor .Value}} selected{{end}}>{{.Label}}</option>{{end}}
@@ -229,6 +239,16 @@
       <input type="text" id="f-tags" name="cloud_tags" value="{{.TagsText}}"
              placeholder="benchmark, self-test, timing">
       <span class="hint">Comma-separated task tags that force the cloud executor.</span>
+
+      {{if .Downloaded}}
+      <label>Downloaded models</label>
+      <details id="downloaded-models">
+        <summary>{{len .Downloaded}} on this computer, newest first</summary>
+        <ul>{{range .Downloaded}}<li title="{{.Path}}">{{.Name}} ({{.Size}})</li>{{end}}</ul>
+      </details>
+      <span class="hint">A new download shows up here by itself. It can be picked above once
+      it is set up to run (an entry in config/models.yaml).</span>
+      {{end}}
 
       <label for="f-effort">Planner effort</label>
       <select id="f-effort" name="planner_effort">
@@ -502,6 +522,7 @@
       }
       var body = {
         default_planner: $("f-planner").value,
+        default_designer: $("f-designer").value,
         default_executor: $("f-executor").value,
         cloud_executor: $("f-cloud").value,
         cloud_tags: $("f-tags").value.split(",")
@@ -592,7 +613,10 @@
       tr.appendChild(cell("job", e.job || "—"));
       tr.appendChild(cell(e.ok ? "ok" : "bad", e.ok ? "ok" : "refused"));
     });
-    body.appendChild(table);
+    var wrap = document.createElement("div");
+    wrap.className = "audit-wrap";
+    wrap.appendChild(table);
+    body.appendChild(wrap);
   }
 
   fetch("/api/jobops/audit")

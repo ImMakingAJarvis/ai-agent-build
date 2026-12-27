@@ -1042,8 +1042,7 @@ func (b *Bridge) botMemberID(ctx context.Context) (string, error) {
 
 // effortLabel reads the planning effort from an effort:<v> label
 // (low/medium/high per PLAN.md, default high). The value is stored
-// verbatim — deliberately not run through queue.CanonicalEffort, which
-// would rewrite "high" to "xhigh".
+// verbatim.
 func effortLabel(names []string) string {
 	for _, n := range names {
 		if v, ok := strings.CutPrefix(n, "effort:"); ok {

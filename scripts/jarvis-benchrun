@@ -205,6 +205,24 @@ def kill_group(proc):
             continue
 
 
+def kill_stragglers(pgid):
+    """End what a finished command left in its process group. A server it
+    forgot keeps the 4090, and `jarvis-swap in` then cannot load the brain
+    (2026-12-22, run 13)."""
+    for sig, grace in ((signal.SIGTERM, 20), (signal.SIGKILL, 10)):
+        try:
+            os.killpg(pgid, sig)
+        except ProcessLookupError:
+            return
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.2)
+
+
 def run_cmd(cmd, env, logfile, timeout_s, watch_window):
     """Run cmd to completion. Returns None on success, else why it failed."""
     with open(logfile, "ab") as out:
@@ -214,6 +232,7 @@ def run_cmd(cmd, env, logfile, timeout_s, watch_window):
         while True:
             try:
                 rc = proc.wait(timeout=min(POLL_S, 2))
+                kill_stragglers(proc.pid)
                 return None if rc == 0 else f"exit {rc} (see {logfile})"
             except subprocess.TimeoutExpired:
                 pass
