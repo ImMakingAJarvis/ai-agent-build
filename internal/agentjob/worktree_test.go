@@ -219,11 +219,11 @@ func TestResumeSessionIDUsesTreeCwd(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &Runner{Store: s}
-	if got := r.resumeSessionID("w1", tree); got != "sess-tree" {
+	if got := r.resumeSessionID("w1", tree, "local"); got != "sess-tree" {
 		t.Errorf("tree cwd: got %q, want sess-tree", got)
 	}
 	// The inherited cwd has no such session file: an ordinary fresh round.
-	if got := r.resumeSessionID("w1", ""); got != "" {
+	if got := r.resumeSessionID("w1", "", "local"); got != "" {
 		t.Errorf("inherited cwd: got %q, want empty", got)
 	}
 }

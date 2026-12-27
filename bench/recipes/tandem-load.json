@@ -1,0 +1,6 @@
+{
+  "description": "Planner engine load check: DeepSeek V4.1 Flash 1214 (Unsloth 2-bit) on tandem.cpp. Not a speed benchmark",
+  "preflight": ["bash", "scripts/tandem-load-test.sh", "preflight"],
+  "cmd": ["bash", "scripts/tandem-load-test.sh", "run"],
+  "timeout_minutes": 90
+}

@@ -98,6 +98,14 @@ type Target struct {
 // Manual is something a merge touched that must not be restarted by a script.
 type Manual struct{ Name, Why string }
 
+// Pinned is a spec-declared install of a pinned deploy point. It copies code
+// with the spec's install script and deliberately does not restart a service.
+type Pinned struct {
+	Spec   string
+	Script string
+	Why    []string
+}
+
 // Plan is the deterministic answer to "what does this merge touch".
 type Plan struct {
 	Old, New string
@@ -105,13 +113,14 @@ type Plan struct {
 	Bins     []string // host binaries to build and install
 	Units    []string // unit files to (re)install
 	Targets  []Target
+	Pinned   []Pinned
 	Manual   []Manual
 	Notes    []string
 }
 
 // Empty reports that the merge needs no action at all.
 func (p Plan) Empty() bool {
-	return len(p.Bins) == 0 && len(p.Units) == 0 && len(p.Targets) == 0 && len(p.Manual) == 0
+	return len(p.Bins) == 0 && len(p.Units) == 0 && len(p.Targets) == 0 && len(p.Pinned) == 0 && len(p.Manual) == 0
 }
 
 // never names are not auto-restarted, whatever a spec says: the Strata
@@ -364,6 +373,7 @@ type planner struct {
 	in      Input
 	byID    map[string]specs.Spec
 	targets map[string]*Target
+	pinned  map[string]*Pinned
 	bins    map[string][]string
 	units   map[string]bool
 	manual  []Manual
@@ -384,6 +394,18 @@ func (p *planner) markManual(name, why string) {
 		}
 	}
 	p.manual = append(p.manual, Manual{name, why})
+}
+
+// addPinned coalesces all matching paths for one spec into one install action.
+func (p *planner) addPinned(spec, script, why string) {
+	cur, ok := p.pinned[spec]
+	if !ok {
+		cur = &Pinned{Spec: spec, Script: script}
+		p.pinned[spec] = cur
+	}
+	if !has(cur.Why, why) {
+		cur.Why = append(cur.Why, why)
+	}
 }
 
 // notInstalledWhy is the manual reason for a unit the host has never seen.
@@ -500,7 +522,7 @@ func (p *planner) specOfUnit(u string) (specs.Spec, bool) {
 // BuildPlan maps the changed files to actions. Deterministic, no side effects.
 func BuildPlan(in Input) Plan {
 	p := &planner{in: in, byID: map[string]specs.Spec{}, targets: map[string]*Target{},
-		bins: map[string][]string{}, units: map[string]bool{}}
+		pinned: map[string]*Pinned{}, bins: map[string][]string{}, units: map[string]bool{}}
 	for _, s := range in.Specs {
 		p.byID[s.ID] = s
 	}
@@ -675,6 +697,19 @@ func BuildPlan(in Input) Plan {
 				!strings.Contains(path.Base(f), "test_") {
 				p.specTargets(s, false, nil, f+" changed (script)")
 			}
+			if s.Status == "active" {
+				for _, w := range s.DeployOn {
+					if ok, _ := path.Match(w, f); !ok && !hit(f, w) {
+						continue
+					}
+					script := installScript(s)
+					if script == "" {
+						p.markManual(s.ID, f+" changed (deploy_on), but the spec has no scripts/install_*.sh")
+						continue
+					}
+					p.addPinned(s.ID, script, f+" changed (deploy_on)")
+				}
+			}
 		}
 	}
 
@@ -726,9 +761,17 @@ func BuildPlan(in Input) Plan {
 	}
 	sort.Strings(units)
 	sort.Slice(p.manual, func(i, j int) bool { return p.manual[i].Name < p.manual[j].Name })
+	pinned := make([]Pinned, 0, len(p.pinned))
+	for _, x := range p.pinned {
+		pinned = append(pinned, *x)
+	}
+	sort.Slice(pinned, func(i, j int) bool { return pinned[i].Spec < pinned[j].Spec })
+	for i := range pinned {
+		sort.Strings(pinned[i].Why)
+	}
 	sort.Strings(p.notes)
 	return Plan{Old: in.Old, New: in.New, Files: in.Files, Bins: bins, Units: units,
-		Targets: out, Manual: p.manual, Notes: p.notes}
+		Targets: out, Pinned: pinned, Manual: p.manual, Notes: p.notes}
 }
 
 // ownedManual: the spec keeps its binary out of automatic deploys.
@@ -775,6 +818,9 @@ func (p Plan) String() string {
 	}
 	for _, x := range p.Units {
 		fmt.Fprintf(&b, "  install unit   %s\n", x)
+	}
+	for _, x := range p.Pinned {
+		fmt.Fprintf(&b, "  install pinned %s (%s) — %s\n", x.Spec, x.Script, strings.Join(x.Why, "; "))
 	}
 	for _, t := range p.Targets {
 		verb := "restart"

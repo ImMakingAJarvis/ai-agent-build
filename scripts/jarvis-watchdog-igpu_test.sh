@@ -62,6 +62,7 @@ done
 
 export PATH="$tmp/bin:$PATH"
 export WD_IGPU_URL="http://127.0.0.1:$port" WD_IGPU_UNIT=fake-igpu
+export WD_JOBS_CMD=/bin/false WD_RESOURCED_URL="http://127.0.0.1:1"   # off the real queue
 export WD_BRAIN_URL="http://127.0.0.1:1"   # off the real brain; unused by check_igpu
 export WD_AGENT_LOG="$tmp/agent.log"; : > "$WD_AGENT_LOG"
 

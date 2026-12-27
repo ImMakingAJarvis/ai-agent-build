@@ -1,7 +1,7 @@
 ---
 id: jarvis-watchdog
 name: Watchdog
-summary: Host failsafe — restarts a dead brain, iGPU, broker or worker, watches agent.log for round deaths, escalates to Discord. Covers 4 containers + agent-run; the other ~38 containers rely on Docker restart policies only (see Coverage).
+summary: Host failsafe — restarts a dead brain, iGPU, broker, worker or chat bot, watches agent.log for round deaths, escalates to Discord. Covers 5 containers + agent-run; the other ~37 containers rely on Docker restart policies only (see Coverage).
 group: agent
 kind: host-service
 status: active
@@ -18,6 +18,8 @@ depends_on:
     why: "watches the broker container"
   - to: worker
     why: "watches the worker container"
+  - to: chat
+    why: "watches the chat bot container"
   - to: agent-run
     why: "watches the unit state and tails agent.log"
   - to: discord
@@ -27,7 +29,7 @@ depends_on:
 ## Purpose
 
 Shipped 2026-11-05 after the brain was dark for 5 hours. Every 60 s:
-probe the brain, iGPU helper, engine/rabbitmq/worker containers and the
+probe the brain, iGPU helper, engine/rabbitmq/worker/chat containers and the
 agent-run unit; restart what is dead, at most 3 restarts per component per
 hour, then escalate to Discord and cool down. Tails agent.log for round
 deaths carrying the ECONNREFUSED signature. Escalates deployment
@@ -51,12 +53,13 @@ hourly restart cap, then escalated):
 | engine container | `jarvis-engine` state + docker-network attachment | compose start; zombie (up, no network) escalates only |
 | rabbitmq | container `jarvis-rabbitmq` | `docker start` + verify; dets-corruption pointer on repeat |
 | worker | container `jarvis-worker` | `docker start`, only after the broker is back |
+| chat bot | container `jarvis-chat` | `docker start` when stopped (no broker dependency); a failed start or the hourly cap escalates with the `docker logs jarvis-chat` pointer. A **running-but-hung bot is NOT detected** — only the stopped state is. |
 | agent-run | unit state — **only** `failed` | reset-failed + start; intentional stops left alone |
 | agent.log | ECONNREFUSED / api_error round deaths | probes brain, restarts if down, notifies. **Dormant since the runner stopped tee'ing the round stream to stdout** (2026-12-15, plan-jobs-db-plan-part2-t14): agent.log now carries only the runner's `==>` status lines, so the signature never matches. The other watchdog checks are unaffected. Repointing logwatch at the per-job `transcript.txt` is a separate job. |
 
-**Not covered**: every other compose container (~38 of 42 running as of
+**Not covered**: every other compose container (~37 of 42 running as of
 2026-12-14: dashboard, voice, switchboard, memory, plane-sync, sched-tick/
-audit, review workers, chat, token-ledger, livekit, redis, the
+audit, review workers, token-ledger, livekit, redis, the
 capability workers, grafana, prometheus, exporters, jellyfin, …) and the
 other systemd units (plane-bridge, task-runner). What notices a silent
 death there today:
@@ -65,7 +68,9 @@ death there today:
   `always`/`unless-stopped`, so an exited container is restarted, but a
   crash loop is silent (backoff, no notify) and a running-but-hung
   service is invisible: only `jarvis-engine` and `jarvis-sim-racetrack`
-  carry a HEALTHCHECK.
+  carry a HEALTHCHECK. The chat check sees only a **stopped**
+  `jarvis-chat`; a running-but-hung bot (container up, Discord gateway
+  dead) is not detected.
 - Prometheus scrapes node/GPU/broker/engine metrics but has **no rule
   files and no alerting** (and no cadvisor), so container state never
   becomes an alert.
@@ -91,15 +96,45 @@ then this table is the coverage boundary.
 
 ## Deploy
 
-    scripts/install_watchdog.sh && sudo systemctl restart jarvis-watchdog
+    scripts/install_watchdog.sh
+
+The installer ends with `systemctl restart jarvis-watchdog`, so a re-run
+after a code update applies the new script immediately — `start` behind an
+"already running" guard was a no-op that left the old watchdog serving
+(the #821 class of bug, fixed for github-bridge in PR #876). Restarting
+mid-flight is safe: all watchdog state lives in files under
+`~/.local/state/jarvis/watchdog/`. The manual `&& sudo systemctl restart`
+this line used to carry was a workaround for the guard.
 
 ## Verify live
 
-    jarvis-watchdog status
+    jarvis-watchdog status        # the igpu line carries "(device-lost crashes in ${WD_IGPU_LOG_WINDOW}: N)"
     tail -n 20 ~/.local/state/jarvis/watchdog.log
+    bash scripts/jarvis-watchdog-igpu_test.sh   # device-lost decision logic: stub /health + fake docker, 6 cases
+
+The device-lost scan can be proven against the live helper without touching
+the service: one isolated pass of the installed binary with a throwaway
+`WD_STATE`/`WD_LOG`, `WD_NOTIFY_CMD=/bin/true`, and a `docker` on `PATH` that
+forwards everything to the real daemon except `logs`, which prints the
+2026-12-21 crash signature. The real iGPU `/health` answers 200 throughout —
+the exact condition that hid the wedge — so the pass must log "iGPU helper
+serving but N Vulkan device-lost crash(es)" and raise `ESCALATION [igpu]`.
+Verified this way 2026-12-22 (installed binary, default 10m window).
+
+A healthy stack is silent: `check_igpu` logs only when it sees a crash, so an
+empty `watchdog.log` is not evidence the scan is not running. The service's
+start is logged ("watchdog starting (interval 60s, ...)") and the scan runs
+unconditionally from `run_checks` every pass.
 
 ## Failure modes
 
+- The queue check (`check_queue_flow`) covers what no health probe sees: all
+  services up, nothing moving. Limits: jobs ready with no round running
+  `WD_QUEUE_STALL_S` (600), a needed swap that never opens `WD_SWAP_PENDING_S`
+  (600), a swap that never finishes `WD_SWAP_BUSY_S` (1200, above the brain's
+  900 s load limit). Past a limit it runs `jarvis-jobs fixnow`, once per cause
+  per hour; at twice the limit with no round running it restarts agent-run
+  (hourly cap). Off while full auto is off or agent-run is stopped.
 - A swap window is a legitimate brain-down — the window opens a
   maintenance window first; without it the watchdog fights the window.
 - The maintain deadline is an absolute failsafe: if it expires while a
@@ -131,3 +166,9 @@ then this table is the coverage boundary.
   it escalates rather than restarting, because the engine usually recovers on
   its own (docker's restart policy) and the wedge is a driver/hardware event
   the watchdog cannot clear.
+- The wedge escalation and the "iGPU still down after $MAX_RESTARTS attempts"
+  escalation share one dedupe key (`igpu`, one notify per hour), so a crash
+  escalated earlier in the hour silences a later genuine down-escalation.
+  Proposal `imp-20261222-f1311f` splits the keys; until then, check
+  `~/.local/state/jarvis/watchdog/esc/igpu` when the helper is down and the
+  log shows only `escalate(igpu) suppressed`.

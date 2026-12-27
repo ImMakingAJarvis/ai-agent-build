@@ -85,7 +85,8 @@ worktree, NoBrakes marker and signal directory.
   worker <n> prepares its own detached worktree at `<base>-<n>` from
   `AGENT_CLOUD_REPO` (default `~/ai-agent-build`); leftovers are stashed,
   never deleted. `AGENT_CLOUD_POLL` (default 10 s).
-- Idles while `~/.config/jarvis/no-cloud` exists or full auto is off.
+- Idles while `~/.config/jarvis/no-cloud` exists or full auto is explicitly
+  off; an unreadable full-auto flag is treated as on, as in agent-run.
 - Enabled at boot (`systemctl enable agent-cloud`): with
   `AGENT_LANES=split` a disabled unit means the cloud lane never starts
   after a reboot and every paid job waits for agent-run. Checked live
@@ -136,8 +137,10 @@ new worker can re-claim the same job (pq-5 live check, problem 3).
   (lane-wide, not per worker), re-queues the job and notifies once;
   before the lanes, every queued sonnet job failed in turn (118 instant
   failures, 2026-11-30).
-- A failed cloud round runs `jarvis-jobs autopause` like agent-run, which
-  turns full auto off for both lanes (unless keep-going is on).
+- A failed cloud round leaves full auto on for both lanes: keep-going uses
+  `jarvis-jobs failnote` without flag writes; otherwise `jarvis-jobs
+  autopause` pauses only `auto_mode` and leaves `full_auto` unchanged. The
+  worker continues with the next ready job and never asks a Discord question.
 - Lowering `cloud_workers` below a running worker: nothing is killed —
   the worker notices at its next loop top and exits after its round.
 - **Same job run by several workers (2026-12-13).** With `cloud_workers=3`,

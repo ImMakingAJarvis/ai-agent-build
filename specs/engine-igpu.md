@@ -104,6 +104,21 @@ The host unit `jarvis-engine-igpu.service` is **disabled legacy**
   10 s timeout. Reproduced with `llama-bench -p 2048 -d 32768 -ub 512` inside
   the container (two ring resets 3 s apart, process dead); `-ub 128` runs the
   same case clean and costs 2% of the prefill throughput.
+  **Recovery is automatic, verified 2026-12-22** (backlog
+  `igpu-device-lost-recovery`): the driver's ring reset repairs the hardware
+  (`device wedged, but recovered through reset` — all 9 amdgpu ring timeouts
+  since 2026-12-16), but it does not save the process: the Vulkan context is
+  lost, llama-server aborts, and the container exits — `restart:
+  unless-stopped` brings it back within seconds (observed 1–5 s wedge →
+  container restart). No wedge has ever needed a manual `docker restart`, so
+  the watchdog's device-lost branch is detection-only: it never restarts a
+  serving-but-crashed engine. If the container stays down the watchdog
+  restarts it (≤3/h, then notifies — 2026-12-16 14:39 case) and escalates to
+  Discord when restarts fail (2026-12-17 02:00 case: dockerd itself was down).
+  The escalation reached the owner live 2026-12-21 16:00 via
+  `jarvis-discord notify` (deduped 1 h per key). With `--log-disable` the
+  crash signature still lands in `docker logs`: radv's "context is lost" line
+  and the C++ `vk::DeviceLostError` terminate message bypass llama's logger.
 - Small-model (4B) prose is weak; it is fine for tool use and mechanical steps only.
 - `jarvis-helper --status` used to describe
   `/opt/jarvis-igpu/models/jarvis-igpu.gguf`, a legacy alias the engine
