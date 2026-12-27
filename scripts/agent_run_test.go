@@ -59,6 +59,7 @@ case "$cmd" in
   automode) echo off ;;
   keepgoing) if [[ -f "$STUB/keepgoing-on" ]]; then echo on; else echo off; fi ;;
   show) cat "$STUB/show-$1" 2>/dev/null || exit 1 ;;
+  hold) echo "jobs hold $*" >> "$STUB/log"; echo "$1" >> "$STUB/done" ;;
   driver) cat "$STUB/driver-$1" 2>/dev/null || exit 1 ;;
   run)
     echo "run $*" >> "$STUB/log"
@@ -180,6 +181,7 @@ type agentRunScenario struct {
 	afterAsk  map[int][]agentRunJob // the queue once question N is answered
 	answers   []string              // checkpoint answers, in order ("stop" after)
 	fullAuto  bool
+	env       []string       // extra environment for the loop
 	keepGoing bool           // writes $STUB/keepgoing-on for the failure path
 	noCloud   bool           // writes $CONF/no-cloud (paid drivers remapped to local)
 	noWait    bool           // $STUB/nowait: the installed binary predates `next -wait` (exits 2 on it)
@@ -329,6 +331,7 @@ func runAgentRunOut(t *testing.T, sc agentRunScenario, mutate func(stub string))
 	cmd := exec.CommandContext(ctx, bash, script)
 	cmd.Dir = root
 	cmd.Env = []string{"PATH=" + bin, "HOME=" + root, "JARVIS_CONF=" + conf, "STUB=" + stub}
+	cmd.Env = append(cmd.Env, sc.env...)
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil && !sc.expectTimeout {
 		t.Fatalf("agent-run did not stop (the loop never reached a question answered with stop):\n%s", out)
@@ -1080,5 +1083,101 @@ func TestAgentRunFailedAutoRoundKeepGoingContinuesImmediately(t *testing.T) {
 	}
 	if indexOf(log, "sleep 300") >= 0 {
 		t.Errorf("keep-going must continue without the default-path backoff:\n%s", all)
+	}
+}
+
+// The resolver answers "photo" for a photo job. Full auto refused that word
+// and retried the job forever, with the whole queue behind it (2026-12-27).
+func TestAgentRunFullAutoRunsPhotoJob(t *testing.T) {
+	photo := agentRunJob{id: "p1", title: "a photo", driver: "local", tags: "photo"}
+	log := runAgentRun(t, agentRunScenario{
+		jobs: []agentRunJob{photo, localJob}, queue: []agentRunJob{photo, localJob}, fullAuto: true,
+	})
+	all := strings.Join(log, "\n")
+	if indexOf(log, "run p1 ") < 0 || indexOf(log, "run j1 ") < indexOf(log, "run p1 ") {
+		t.Fatalf("want the photo job, then the job behind it:\n%s", all)
+	}
+	if strings.Contains(all, "nothing usable") {
+		t.Errorf("the photo driver was refused:\n%s", all)
+	}
+}
+
+// A job that cannot start must not hold the queue past START_STALL_S.
+func TestAgentRunHoldsAJobThatCannotStart(t *testing.T) {
+	bad := agentRunJob{id: "b1", title: "a bad job", driver: "local"}
+	log := runAgentRun(t, agentRunScenario{
+		jobs: []agentRunJob{bad, localJob}, queue: []agentRunJob{bad, localJob}, fullAuto: true,
+		runFail: map[string]int{"b1": 99}, env: []string{"START_STALL_S=0"},
+	})
+	all := strings.Join(log, "\n")
+	if indexOf(log, "jobs hold b1 ") < 0 || indexOf(log, "jobs fixnow ") < 0 {
+		t.Fatalf("want b1 held and a fixnow queued:\n%s", all)
+	}
+	if indexOf(log, "run j1 ") < 0 {
+		t.Errorf("the job behind it never ran:\n%s", all)
+	}
+}
+
+// A !fixnow is never held, and only one job per hour is.
+func TestAgentRunNeverHoldsAFixNow(t *testing.T) {
+	fix := agentRunJob{id: "f1", title: "a fix", driver: "local", tags: "fixnow"}
+	log := runAgentRun(t, agentRunScenario{
+		jobs: []agentRunJob{fix}, queue: []agentRunJob{fix}, fullAuto: true,
+		runFail: map[string]int{"f1": 2}, env: []string{"START_STALL_S=0"},
+	})
+	if indexOf(log, "jobs hold") >= 0 {
+		t.Errorf("a fixnow was held:\n%s", strings.Join(log, "\n"))
+	}
+}
+
+// A !fixnow sent during a back-off ends it: the wait here is a real sleep far
+// longer than the test's limit.
+func TestAgentRunFixNowCutsABackoffShort(t *testing.T) {
+	realSleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("sleep not available")
+	}
+	bad := agentRunJob{id: "b1", title: "a bad job", driver: "local"}
+	fix := agentRunJob{id: "f1", title: "a fix", driver: "local", tags: "fixnow"}
+	log, _ := runAgentRunOut(t, agentRunScenario{
+		jobs: []agentRunJob{bad, fix}, queue: []agentRunJob{bad}, fullAuto: true,
+		runFail: map[string]int{"b1": 1},
+	}, func(stub string) {
+		root := filepath.Dir(stub)
+		if err := os.WriteFile(filepath.Join(stub, "queue.fix"), []byte(fix.queueLine()+"\n"+bad.queueLine()+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// The 30 s back-off sleeps for real; one second into it the fix is
+		// queued and the signal written, as jarvis-chat does.
+		s := "#!/bin/bash\necho \"sleep $1\" >> \"$STUB/log\"\n" +
+			"if [[ $1 == 30 ]]; then exec " + realSleep + " 300; fi\n" +
+			"if [[ $1 == 1 && -f $STUB/queue.fix ]]; then " + realSleep + " 1; mv $STUB/queue.fix $STUB/queue; printf '!fixnow' > $JARVIS_CONF/restart-signal; fi\n" +
+			"if [[ $1 == 60 ]]; then echo off > $STUB/fullauto; fi\nexit 0\n"
+		if err := os.WriteFile(filepath.Join(root, "bin", "sleep"), []byte(s), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	})
+	runs := withPrefix(log, "run ")
+	if len(runs) < 3 || !strings.HasPrefix(runs[1], "run f1 ") || !strings.HasPrefix(runs[2], "run b1 ") {
+		t.Fatalf("runs = %q, want b1 (fails), f1, b1\n%s", runs, strings.Join(log, "\n"))
+	}
+}
+
+// Supervised: a !fixnow runs without a question, on the resolver's driver.
+func TestAgentRunSupervisedFixNowDoesNotAsk(t *testing.T) {
+	fix := agentRunJob{id: "f1", title: "a fix", driver: "local", tags: "fixnow"}
+	log, _ := runAgentRunOut(t, agentRunScenario{
+		jobs: []agentRunJob{fix}, queue: []agentRunJob{fix},
+	}, func(stub string) {
+		if err := os.WriteFile(filepath.Join(stub, "driver-f1"), []byte("igpu\tengine-down\tlocal\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+	runs := withPrefix(log, "run f1 ")
+	if len(runs) != 1 || !strings.Contains(runs[0], "-driver igpu") || !strings.Contains(runs[0], "-driver-reason engine-down") {
+		t.Fatalf("runs = %q\n%s", runs, strings.Join(log, "\n"))
+	}
+	if a := indexOf(log, "ask "); a >= 0 && a < indexOf(log, "run f1 ") {
+		t.Error("asked before running the fixnow")
 	}
 }

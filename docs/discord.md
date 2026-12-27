@@ -72,6 +72,10 @@ involved):
 - `!fixnow <title…>` — a fix that runs before anything else: interrupts the
   running round and queues the job at the top of the fix band. The cut-off
   job's context is saved (Redis, 24 h TTL) so it resumes right after the fix.
+  It also cuts short any wait of the loop between rounds, and runs on the
+  iGPU model when the brain is swapped out, held or down. The watchdog and
+  agent-run trigger the same thing (`jarvis-jobs fixnow`) when the queue or a
+  swap is stuck.
 - `!igpu <task…>` — queue a task straight onto the **iGPU worker** (the
   small always-on model). The recovery command for when the 4090 brain is
   down or held for a game. See "`!igpu`" below.
