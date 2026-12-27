@@ -15,6 +15,7 @@ var fullPages = []string{
 	"kanban.html",
 	"logs.html",
 	"moebench.html",
+	"planning.html",
 	"map.html",
 	"secrets.html",
 	"mcptokens.html",
@@ -66,6 +67,7 @@ func TestTopNavRendersAllLinks(t *testing.T) {
 		`href="/logs">Logs</a>`,
 		`href="/channels">Channels</a>`,
 		`href="/benchmarks">Benchmarks</a>`,
+		`href="/planning">Planning</a>`,
 		`href="/map">Map</a>`,
 		// External link to the Grafana dashboard (improve job
 		// grafana-dashboard-data-check, 2026-12-14): LAN address, new

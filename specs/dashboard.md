@@ -9,7 +9,7 @@ compose: [dashboard]
 units: [jarvis-dashboard.service]
 binaries: [cmd/dashboard, scripts/install_dashboard.sh, scripts/jarvis-infra-restart]
 ports: ["8080 (LAN)"]
-health: http://127.0.0.1:8080/healthz
+health: http://dashboard:8080/healthz  # its own compose name; localhost is banned (see specs/README.md)
 docs: [docs/dashboard.md, docs/jobs-mcp.md, docs/settings-sections.md]
 assumes: [planner.default, planner.default_email, executor.local, executor.local_email]
 depends_on:
@@ -49,7 +49,9 @@ shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
 Talk box and Stop, machine panel (loaded models **and the voice-call
 card**, host RAM/load/disk, swap
 window, VRAM, leases incl. the resourced FIFO queue — waiters marked with
-their wait age, waiting jobs; instants rendered viewer-localised from `data-at`), the
+their wait age, waiting jobs; instants rendered viewer-localised from `data-at`;
+the `last change` stamp is localised from `data-at` when the swap log carries
+an offset, while legacy naive stamps remain labelled host-local), the
 kanban board + comments, plan upload, dead
 letters, secrets (write-only), **MCP tokens** (`/mcp-tokens`,
 dash-mcp-token-button: mint/list/revoke the bearer tokens `POST /mcp`
@@ -69,6 +71,11 @@ The `/settings` cards are declared data, not hand-written HTML:
 a core feature's `settings.json` keys, or a widget card for a value that
 lives behind another API), and the dashboard renders and saves them from
 that declaration. `docs/settings-sections.md` is how a feature adds one.
+Model dropdowns offer the enabled registry models. An entry with `alias_of`
+is an old name: it is not offered, and a saved setting that uses it shows as
+its target. The plan-flow card also lists the language-model files that
+jarvis-modelfetch found (`library.json`), so a finished download appears on
+the next page load; it becomes selectable once `config/models.yaml` has it.
 
 ## Interfaces
 
@@ -184,7 +191,14 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   `plan` (plan child or a recorded wait reason), or `no reason recorded`
   — the park path that left nothing behind, which is the bucket the
   improve round for the parked lifecycle is about. The header breaks the
-  pile down by reason and by age (0–7 / 8–30 / over 30 days).
+  pile down by reason and by age (0–7 / 8–30 / over 30 days). Both this
+  page and `/failed` label a job with **no title of its own** by the job it
+  was spawned from — `side-task of <parent title>`, or the parent's id when
+  that parent is untitled (`jobLabel`, one level deep) — because a
+  spawn_task side-task carries only its brief and every one of them opens
+  with the same "Fix side-task…" line, so a blank title cell told the
+  triager nothing and the brief's first line would have told them the same
+  thing a hundred times.
   Read-only: retiring jobs is a queue-behaviour change, not this page), `/improvements` (the improve-loop
   proposal approval page — phase 2; pile banner with pending count / oldest
   wait / stale count (undecided past 48 h, linked) / last decision, per-card
@@ -253,6 +267,30 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   (it only reads `internal/msgboard`'s Redis keys). While the plugin is
   off (its settings switch, default off) the page is read-only history and
   posting is a 409. Posts poll every 3 s, the channel list every 15 s.
+- **Planning (`/planning`, owner only)** (templates/planning.html,
+  internal/dashboard/planningtab.go): when the night planner runs. Status,
+  **Run planning now** (confirms that chat goes down), the plan jobs not yet
+  finished, the night schedule and the history of windows. The dashboard
+  starts and stops nothing: it shares files with the planner container
+  (specs/planner.md) in `~/.local/share/jarvis/planning` (`PLANWIN_DATA`). It
+  writes `schedule.json` (`enabled`, `night_start`, `night_end`,
+  `max_window_minutes`; other keys such as `planner_model` are kept) and
+  `requests/run-now-<unixnano>.json`; it reads `state.json` and
+  `history.jsonl`. `state.json` older than 90 s means the service is down
+  (45 min while it is opening or closing a window). `GET /api/planning`;
+  `POST /api/planning/run-now` — 409 when the service is down, planning is
+  off or a window is open, 400 when nothing waits, no second file while one
+  is unconsumed; `POST /api/planning/schedule`
+  `{"enabled","night_start","night_end","max_hours":1..8}`. Both POSTs need a
+  JSON content type (415), so another website cannot send them.
+- **Mock-up comparison (on `/benchmarks`, owner only)** (templates/mockups.html,
+  internal/dashboard/mockups.go, internal/mockups): one brief, one page each
+  from the night planner and the brain, side by side in sandboxed frames.
+  `GET /api/mockups` gives the names and the times only after the pick (or
+  when a side failed), `POST /api/mockups` `{"brief"}`, `POST
+  /api/mockups/{id}/pick` `{"side":"a"|"b"|"tie"}` (409 before both pages
+  exist, or a second time), `GET /mockups/{id}/{a|b}` the page, under a CSP
+  with no scripts and no network. The planner container draws the pages.
 - **Benchmarks (`/benchmarks`) — run, watch, cancel and compare**
   (templates/benchrun.html, internal/dashboard/benchrunstate.go,
   benchrunsubmit.go, benchrunresults.go): the 4090 benchmark runner's
@@ -306,6 +344,10 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
     UPDATE is scoped that way, so anything else would be accepted and do
     nothing): a running, finished or unknown id is a 400. Writes one
     `DATA/requests/<unixnano>-cancel.json` (`{"action":"cancel","id":N}`).
+    The page disables the button, relabels it "Cancelling…" at once and, on
+    a 2xx, says the request was **sent** (the runner takes it on its next
+    pass, and a runner that is down leaves the row queued) — the same
+    wording the submit button uses, because nothing is cancelled yet.
   - Both writers are atomic (temp file `.pending-*` in `requests/`, then
     rename) and the name is `<unixnano>-<action>.json`, because the runner
     ingests `sorted(glob("*.json"))` and caps a request at 4 KiB.
@@ -329,7 +371,7 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
     `~/.local/share/jarvis/modelfetch`).
 - **Shared navigation**: every full page renders the same top nav strip
   (`templates/nav.html`, the `topnav` partial — Queue, Resources, Kanban, Logs,
-  Channels, Benchmarks, Map, Metrics, Secrets, Users, Improvements, Notes, Errors, Settings;
+  Channels, Benchmarks, Planning, Map, Metrics, Secrets, Users, Improvements, Notes, Errors, Settings;
   relative hrefs, active
   link marked client-side), so every page is one click from every other
   (improve job dashboard-shell, 2026-12-12). htmx section fragments do
@@ -393,7 +435,14 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   `<time data-utc>` and the page's script formats it (the shell re-runs it on
   every `htmx:afterSwap`, so paged-in rows are local too). The table also
   has an Owner column (mu-3): the job's user, `nathan` when the record
-  carries no owner (read-time fallback, same rule as the job store).
+  carries no owner (read-time fallback, same rule as the job store), and a
+  Title column (improve job `jobs-list-title-field`, 2026-12-22): the
+  record's `title` — the one field that says what a job *was*, where the id
+  only says which one ran — clipped to one line with the full text in the
+  cell's `title` attribute and linked to `/jobs/{id}`. `jobs.jsonl` writes
+  a record's title when the round finishes, so a **running** row has none
+  yet, and spawn_task side-tasks never carry one; both fall back to the id
+  (`displayTitle`) so no cell is blank.
 - **`/jobs/{id}` resolves from the whole history file, not a recent
   window** (improve job `jobs-jsonl-spec-drift`, 2026-12-14): the store is
   consulted first, then `jobs.jsonl` for ids with no job directory. That
@@ -537,10 +586,14 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   `2006-01-02 15:04`, which has no offset for the page to convert from —
   and the queue cards render them with `qTime()`; the Workers panel's
   "since" is a `data-ts` span that `qLocaliseTimes()` rewrites after
-  every `htmx:afterSwap` (its fragment is swapped in every 15 s). Both
-  were raw UTC until 2026-12-21, so on a UTC-8 viewer a job created
-  23:53Z read as "23:53" while it happened at 15:53 local, and near
-  midnight the date was wrong too),
+  every `htmx:afterSwap` (its fragment is swapped in every 15 s). The
+  Plans table's "Uploaded" column (`GET /html/plans-section`, also
+  swapped in every 15 s) uses the same `data-ts` + `title` span, and
+  `GET /api/plans` carries `uploaded_at` as RFC3339 UTC too, so the
+  JSON list and the page agree. All three were raw UTC until
+  2026-12-22, so on a UTC-8 viewer a job created 23:53Z read as "23:53"
+  while it happened at 15:53 local, and near midnight the date was
+  wrong too),
   `/api/cloud-workers` (`GET` returns the pq-1 cloud-lane worker count
   with `min`/`max`/`default`; `POST {"workers": N}` sets it, 1..6,
   400 otherwise; lowering never stops a running round), `/api/jobs*` (records carry
@@ -651,7 +704,8 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   stored value (it decodes onto the stored settings), so a partial form
   never resets the fields it does not send). The plan upload (pf-5) reads
   these defaults: `default_planner` (empty → the settings default) is the
-  plan job's planworker `model_id`, and `planner_effort` is both its
+  plan job's planworker `model_id`; `default_designer` (role `designer`, empty
+  = the planner) draws a plan's web pages, and `planner_effort` is both its
   planworker effort and the job's `ReasoningEffort` (pf-3). The executor
   policy (pf-4) reads them too; the job store is the truth, Plane is
   never consulted. The error queue keys
@@ -785,7 +839,10 @@ the audit log, and the audit log has no form. It fetches the endpoint on
 load, builds the table with `textContent` (an argument is a caller-supplied
 string and an error is whatever `jobops` returned — never markup), shows
 instants with `toLocaleString()` in the viewer's timezone, and prints the
-log path under the count. Refusals are shown in the list rather than
+log path under the count. The six columns do not fit a phone, so the table
+sits in a horizontally scrollable wrapper with a 620px minimum width
+(`.audit-wrap`): on a narrow screen the card scrolls the table instead of
+squeezing the Job and Result columns off it. Caller and Role never wrap. Refusals are shown in the list rather than
 filtered out: a caller that was told no is more worth reading than one that
 was helped.
 
@@ -864,6 +921,22 @@ client sends), so a token minted before the prefix existed keeps working.
   outright). The four panel queries are embedded from
   `internal/jobdb/queries/stats_*.sql`. The pool is opened lazily on the first
   /stats request and cached; a failed open is retried on the next one.
+- **/stats says which source it is reading, and whether that source has
+  anything** (2026-12-22, improve job `stats-page-data-truth`). The Postgres
+  job store is dark on this box — backend mode `files`
+  (`<dataDir>/settings/jobs_backend.json` unset), so nothing ever wrote
+  `jobs`/`job_runs` — and four honest-but-empty tables read as "the queue has
+  done nothing" while the file store held 2642 jobs. So the handler probes
+  `SELECT count(*) FROM jobs, job_runs, max(started_at)` once per request and
+  renders a banner: dark or unreachable → a yellow warning naming the backend
+  mode and the file store's job count; live → a grey line with the run count
+  and the latest run's day. When the database section cannot answer, a second
+  section follows with the same picture counted in Go from the file store
+  (`fileStorePanels` in `internal/dashboard/stats.go`): runs per day bucketed
+  by terminal state, plus runs per model and per driver, over the same 30-day
+  window. It reads the jobs the queue page already caches, so no extra store
+  walk. The database panels stay as they are — they become the page's answer
+  when the store is migrated.
 - **The voice-call card** (Machine panel, 2026-12-14): the three call
   engines are probed every 5 s like the others, and the card names the one
   that answers (`VOICE_MOSHI_URL` → moshi on `:8998` inside the network,
@@ -988,7 +1061,9 @@ no-JS fallback.
   defaults, pf-1, plus its `users` override map, mu-8, `users.json` — the
   users store the /settings per-user section reads, mu-8, the
   `artifacts/*/index.json` bench.run index the `/benchmarks` live section
-  lists — bounded scan, top-level dirs only, newest 12 — and the
+  lists — bounded scan, top-level dirs plus one level inside
+  `artifacts/cap-bench.run/` (the bench-worker's default OutDir groups
+  requests as `cap-<capability>/<corr>/`), newest 12 — and the
   `benchmarks/runs/*/result.json` finished-run records the page lists —
   one small file per run, newest 60 — with the run's `preflight.log` and
   `run.log` tails),
@@ -1053,6 +1128,11 @@ slot cubes (mv-7):
     # toggle present even when the reader pool cannot connect
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/stats
     curl -s http://111.1.2.27:8080/stats | grep -c 'Runs per model, per day\|Top error first lines'
+    # ...the source banner (2026-12-22): with the job store dark it must
+    # say so and carry the file store's numbers, not four bare empty tables
+    curl -s http://111.1.2.27:8080/stats | grep -o 'class="banner warn"\|File-backed store\|runs per day'
+    # cross-check one day against the file store the banner quotes
+    jarvis-jobs list --json | python3 -c "import json,sys,collections;d=json.load(sys.stdin);c=collections.Counter((j.get('state',{}).get('finished_at') or '')[:10] for j in d);print(sorted(c.items())[-3:])"
     # the Failed jobs page: 200, the store's failed tally, and the Queue
     # page's failed chip links to it
     curl -s http://111.1.2.27:8080/failed | grep -o '[0-9]* failed in the store'
@@ -1237,7 +1317,24 @@ binary on a spare port with the switch on and a fake Discord (the
 `GET /waiting` (linked from the nav) shows how many local worker places
 are in use, then every job that is not moving: working jobs that hold a
 place, loop claims nobody is working, waiting jobs with what they wait
-for, and parked or blocked jobs. `POST /api/waiting/resolve`
+for, and parked or blocked jobs.
+
+Each waiting row's reason (`waitReason`, `internal/dashboard/waiting.go`)
+says four things: the correlation ids it waits for and their job statuses,
+the runtime's own `wait_reason` in words (`operation`, `approval`, `model`,
+`child`, `user`; an unrecognised value passes through), the yielding round's
+note, and **whether the wait ends on its own** — `due back in <d>` while the
+`wait_until` deadline is ahead, `deadline passed <d> ago and it has not been
+woken` once it is behind (the switchboard's timeout pass is overdue or not
+running; the same condition `Store.StalledWaiting` reports to the picker),
+or `no deadline: it will not time out on its own`. That last case is real:
+`Store.Yield` always sets a future deadline (invariant 2) but a loopd park
+carries none, and the switchboard skips deadline-less waits by design —
+`review-bd2eea97` waited nine hours on an operation with no recorded reason
+before this line existed. Durations use the page's own buckets (minutes,
+hours+minutes, days), never a wall time.
+
+`POST /api/waiting/resolve`
 `{action: requeue|park|cancel, jobs: [{id, from}]}` acts on them —
 owner only, JSON body only; a job whose status changed since the page
 loaded is refused (409) and the rest still apply.

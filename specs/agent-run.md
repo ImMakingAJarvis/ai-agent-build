@@ -114,12 +114,14 @@ marker and wait for the others to drain.
   GetFullAutoStrict`); `automode` and `keepgoing` keep answering `off`,
   where off is the conservative answer.
 - **A failed round never becomes a question.** A full-auto round that fails
-  pauses the feature (`jarvis-jobs autopause`, which DMs the owner and
-  writes `full_auto` off); the loop marks that pause (`paused_by_failure`),
-  backs off 300 s and then idle-polls in place of the question, dispatching
-  nothing, until the flag comes back on (`!fullauto on`) — an idle-poll
-  iteration that still reads `on` does not lift the pause. The same mark is
-  set on the reboot-resume path.
+  leaves `full_auto` on. With keep-going on, `jarvis-jobs failnote` DMs the
+  owner without writing either flag; otherwise `jarvis-jobs autopause`
+  pauses only `auto_mode` and leaves `full_auto` unchanged. The default
+  autopause path backs off 300 s and continues with the next ready job;
+  keep-going continues immediately without a flag write. Both the main and
+  reboot-resume paths preserve full auto. A failure never enters the
+  supervised "Who runs it?" branch; only an explicit `!fullauto off` does
+  that.
 - **Doorbell dispatch (card agent-run-doorbells).** In full auto the
   loop blocks on `jarvis-jobs next -wait` instead of polling: it drains
   the ready set, then parks on the lane's doorbell queues
@@ -151,7 +153,13 @@ marker and wait for the others to drain.
   (`systemctl show agent-run -p ExecMainStartTimestamp`).
   `scripts/install_agent_run.sh` installs the scripts atomically
   (temp file in `/usr/local/bin`, chmod to 755, then rename — the
-  final name never exists with the wrong mode).
+  final name never exists with the wrong mode). The invariant is
+  gated, not just documented: `go test ./scripts/ -run TestRestart`
+  (`scripts/agent_run_restart_test.go`) drives the real script against
+  stub `systemctl`/`sudo`/`systemd-run` and asserts that a round
+  changing under the waiter is followed and the restart still lands at
+  a gap — it fails on the pre-#806 script, which aborted with zero
+  restarts.
 - Drivers: `local` (brain), `igpu`, `haiku`, `sonnet`, `opus`, `fable`,
   `superagent`. The loop never picks one itself: every dispatch asks
   `jarvis-jobs driver <id>`, which runs the one resolver
@@ -286,7 +294,19 @@ policy, like the photo window: the voice service's call session opens it
   state and readiness (host :8124, any 2xx on /) plus the selected
   engine (`VOICE_CALL_ENGINE` in `~/.config/jarvis/local.env`, the same
   file jarvis-swap and the voice service read: moshi = the full-duplex
-  model, brain = the legacy engine-voice 27B).
+  model, brain = the legacy engine-voice 27B). The state is classified,
+  not just probed (`ready` / `loading` / `idle` / `failed` / `down`):
+  moshi is compose profile `voice` with restart policy `no`, so outside a
+  voice window an exited (0) container is the by-design idle state
+  (`specs/moshi.md`) and reads `idle — idle by design`, never `down`.
+  Only an open voice window with moshi not up is a live failure — it is
+  the report's single voice problem and makes the report exit 1. A
+  non-zero last exit reads `failed` with a note but stays out of the
+  verdict: nothing is running, and the next window starts the container
+  fresh. The window is read from the same marker `jarvis-swap` reads
+  (`SWAP_WINDOW_STATE`, default `~/.local/state/jarvis/swap-window.json`),
+  its `for` list containing `voice`. Test:
+  `bash scripts/stack_status_voice_test.sh`.
 - `jarvis-stack-status`'s `Services (systemd)` section covers the stack's
   host units two ways: the core units (`agent-run`, `agent-cloud`,
   `jarvis-watchdog`, `plane-bridge`, `task-runner`) are always listed,
@@ -299,6 +319,21 @@ policy, like the photo window: the voice service's call session opens it
   `github-bridge`, `resourced` and `repo-refresh-listener` running but
   invisible in every round's snapshot. Installed by
   `scripts/install_agent_run.sh`.
+- **A merged fix to this loop's own scripts stays uninstalled until
+  someone runs the installer.** `agent-run` is `restart: manual`
+  (specs/jarvis-deploy-apply.md), so a merge that changes
+  `scripts/agent-run` plans as `MANUAL` and only sends a Discord note —
+  the file is not copied and the running loop keeps its old copy. That is
+  how 6ca65d21 (the sidecar honouring a job's spec driver) sat uninstalled
+  for a day: an igpu-specced job was claimed on the brain inside a swap
+  window and died with ECONNREFUSED (xolotl-dsv41-serve-1, 2026-12-22).
+  `jarvis-stack-status` now reports the drift as its **Stale host
+  installs** section — every `/usr/local/bin/<name>` shell script whose
+  bytes differ from `<deploy tree>/scripts/<name>`, with both timestamps
+  and the installer to run. Advisory: it does not change the exit code,
+  so act on it rather than waiting for a red snapshot. Deploy with
+  `scripts/install_agent_run.sh` and restart with `agent-run-restart`
+  (it defers to the gap after the running round).
 
 ## Data
 
@@ -410,6 +445,22 @@ restart.
 After a brief change, read the next round's `transcript.txt` head and
 confirm the new text is in the prompt.
 
+After arming a deferred restart, confirm it is armed and then that it
+fired — the 2026-12-21 loss was a waiter that exited without restarting
+anything and nothing re-armed it:
+
+    systemctl is-active agent-run-restart-later.service   # armed: active/waiting
+    journalctl -u agent-run-restart-later.service --no-pager | tail
+    systemctl show agent-run -p ExecMainStartTimestamp    # moved => it fired
+
+The transient unit logs to the journal (`agent-run-restart[pid]: ==> …`),
+so its whole life is readable after the fact: the arm line, any
+`a new round (…) owns the loop; waiting for it to end as well` follow
+lines, and `round … is over; restarting`. Verified live 2026-12-21
+19:04:32→19:04:46: armed for `fix-xolotl-dsv41-serve-1-1`, that round
+ended, one restart at the gap, `agent-run` active again, waiter
+deactivated cleanly — no live round killed.
+
 For a dispatched job: `ls /var/lib/jarvis/trees/ai-agent-build/` shows
 the running job's tree while it rounds; after it finishes, the tree is
 gone and `tail ~/.local/state/jarvis/agent.log | grep worktree` shows
@@ -417,6 +468,15 @@ the release (or the fallback note if the CLI failed).
 
 ## Failure modes
 
+- **One unstartable job held the whole queue (2026-12-25..27, 34 h).** The
+  driver resolver answers `photo` for a photo job, the full-auto allow-list
+  did not have that word, and the loop retried the same top job every 10
+  minutes. Now `photo` is accepted, and a job that cannot start for
+  `START_STALL_S` (default 600) is put on hold with a `!fixnow` for the cause
+  (at most one per hour; a `!fixnow` itself is never held).
+- The loop's waits are `nap`, not `sleep`: a `!fixnow` in `restart-signal`
+  ends them within a second. One that lands after a job was picked but before
+  its round starts makes the loop pick again.
 - Re-ran finished jobs in a loop (2026-11-29/30): jarvis-loopd's full
   `Store.Recover` reset host rounds to ready mid-round (container PID
   namespace), and finish read the ready as a `!restart`. ELR-135 ran ~65
@@ -434,8 +494,10 @@ the release (or the fallback note if the CLI failed).
   — Redis down, a corrupt value, the CLI exiting non-zero — dropped the loop
   into the supervised branch, which blocks on "Who runs it?" until the owner
   answers. Now only an explicit `off` supervises (`full_auto_mode`), an
-  unreadable store answers `unknown`, and a failure pause idles instead of
-  asking (`paused_by_failure`).
+  unreadable store is treated as on, and a failed auto round leaves
+  `full_auto` on: `autopause` pauses only `auto_mode`, while keep-going uses
+  `failnote`. The default failure path backs off and continues without
+  asking; keep-going continues immediately.
 - Full auto re-dispatched a job that could not start (Redis full, so
   `jarvis-jobs run -auto` could not take the `nobrakes:running` marker and
   exited 2) with no pause, and posted "Full auto: running ..." to Discord
@@ -505,6 +567,27 @@ the release (or the fallback note if the CLI failed).
   with `sudo tr '\0' '\n' < /proc/$(systemctl show -p MainPID --value
   agent-run --value)/environ | grep -c RABBITMQ_URL` (expect 1), or
   `jarvis-mq queues` from a round.
+
+- **A woken round re-attached a session that no longer fit its driver's
+  context window and died on its first API call (2026-12-22, job
+  xolotl-dsv41-serve-1).** The job's spec driver is `igpu` (64K window),
+  but its earlier wakes had run on the brain lane and grown the recorded
+  Claude session to ~200K tokens; the retry re-attached that session
+  (`--resume`) under the 64K igpu driver, so the request — and the
+  auto-compaction of it, which re-sends the whole history — exceeded the
+  engine's `--ctx-size`: "Prompt is too long · automatic compaction
+  failed: API Error: 400 request (153419 tokens) exceeds the available
+  context size (65536 tokens)". `Runner.resumeSessionID` now measures the
+  session's last REAL usage record (the same estimate the context-guard
+  hook takes) and refuses the re-attach when it exceeds the current
+  driver's window minus a 16K margin — the round then starts fresh, with
+  the continuation block carrying the job state. Synthetic API-error
+  records are skipped in that measurement: the 400 that killed the round
+  is written to the transcript as its last usage line with zeroed token
+  counts, and reading it would report 0 and re-blind the guard on
+  exactly the session it exists to catch (found while verifying the
+  guard against the real xolotl transcript, 2026-12-22). Paid drivers
+  have no fixed local window and are never refused on size.
 
 ## Driver routing record (imp-20261214-adb1d2)
 
