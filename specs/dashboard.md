@@ -283,15 +283,8 @@ the next page load; it becomes selectable once `config/models.yaml` has it.
   is unconsumed; `POST /api/planning/schedule`
   `{"enabled","night_start","night_end","max_hours":1..8}`. Both POSTs need a
   JSON content type (415), so another website cannot send them.
-  `GET /planning/plans/{id}` (owner only) renders one planning job's saved
-  `plan.md` design, `tasks.json` cards with their task-job status, and the
-  mock-up files in `~/.local/share/jarvis/plans/<id>/mockup-<page>.html` beside
-  their page notes. `GET /planning/plans/{id}/mockups/{page}` (owner only)
-  serves one of those model-written HTML files only when both the plan id and
-  page name match their planner rules; unknown names and invalid paths are
-  404. The response uses `Content-Security-Policy: sandbox; default-src 'none';
-  style-src 'unsafe-inline'; img-src data:` and `X-Content-Type-Options:
-  nosniff`, and the plan page frames it with `<iframe sandbox>`.
+  - **Finished plans** (templates/planning.html, internal/dashboard/planningtab.go): under Waiting plans, the newest 20 planning jobs whose status is `done` or `failed` — the plan jobs Waiting plans reads (a job id matching the plan id pattern whose instructions parse as a `planworker.Job` with a trigger), newest first by `FinishedAt` (falling back to `CreatedAt`), capped at `planFinishedMax`. Each row shows the plan title (a link to the plan's own page), the finish time in the viewer's timezone, how many task cards it made (the `tasks` count in `tasks.json`, or the plan's `<id>-t<n>` task jobs when that file is missing) and `done`/`failed` with the error text. The rows ride in `GET /api/planning` as `finished`, plus `finished_error` when the job store cannot be read, so the page's 10 s poll redraws them.
+  - **Plan page (`/planning/plans/{job id}`, owner only)** (templates/planningplan.html, internal/dashboard/planningplan.go): one finished plan as the night planner wrote it (specs/planner.md) — `plan.md`'s design document rendered as markdown, the task cards from `tasks.json` (title, files, steps, check, and the status of the card's own job `<id>-t<n>`, "not filed" when there is none), and each `plans/<id>/mockup-<page>.html` in an `<iframe sandbox>` next to that page's notes from the `# Page: <page>` block of `plan.md`. An old plan with no `plan.md`, no `tasks.json` or no mock-ups still renders and says what is missing. `GET /planning/plans/{id}/mockups/{page}` serves one mock-up's HTML with `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:` and `X-Content-Type-Options: nosniff`; `{id}` must match the plan id pattern and `{page}` must be a page name (`^[a-z][a-z0-9-]{1,40}$`), anything else is a 404.
 - **Mock-up comparison (on `/benchmarks`, owner only)** (templates/mockups.html,
   internal/dashboard/mockups.go, internal/mockups): one brief, one page each
   from the night planner and the brain, side by side in sandboxed frames.
