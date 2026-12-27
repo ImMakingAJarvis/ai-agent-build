@@ -11,7 +11,7 @@ binaries: [cmd/dashboard, scripts/install_dashboard.sh, scripts/jarvis-infra-res
 ports: ["8080 (LAN)"]
 health: http://dashboard:8080/healthz  # its own compose name; localhost is banned (see specs/README.md)
 docs: [docs/dashboard.md, docs/jobs-mcp.md, docs/settings-sections.md]
-assumes: [planner.default, planner.default_email, executor.local, executor.local_email]
+assumes: [planner.default, planner.default_email, executor.local, executor.local_email, brain.model]
 depends_on:
   - to: postgres
     why: "job store (dual/db mode)"
@@ -59,7 +59,10 @@ authenticates against, from the browser instead of the CLI), the
 improve-loop approval page
 (`/improvements`), MoE benchmarks (the static doc report plus a live
 "Recent bench.run results" section scanned from the bench-worker
-artifact index, and at the top the section that runs 4090 benchmarks
+artifact index, a Mistral 5 Nano section at `#mistral` — transcribed from
+`docs/benchmarks/mistral-5-nano-24gb-eval.md` and the jarvis-benchrun #9
+numbers, every row labelled vendor or measured-here — and at the top the
+section that runs 4090 benchmarks
 through jarvis-benchrun and shows their results), and the **System map**
 (`/map`), drawn from `specs/` (with a lane of shared facts from
 `config/facts.yaml` and an edge from each spec that `assumes` one). The agent-jobs panel with live
