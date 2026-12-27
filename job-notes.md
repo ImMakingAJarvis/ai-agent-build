@@ -1,10 +1,19 @@
-# Plan page round notes
+# Round notes — improveplan-imp-20261212-297e7f
 
-- Stacked this branch on PR #925 (`plan-page-data`) so `loadPlanPage` and `splitPlanDoc` are reused, not copied.
-- Added `planningplan.html`, the owner-only plan page route, and the backing mock-up route with the same CSP as comparison mock-ups.
-- Reused `renderNotesMarkdown`; card/design text remains escaped and mock-up HTML stays sandboxed.
-- Updated `specs/dashboard.md` for the new page, data path, routes, guards, and CSP.
-- Tests: `TestPlanningPlanPage`, `TestTopNavOnEveryPage`, `go test ./specs/`, and the full Go build/vet/test gate passed.
-- Live check: isolated branch binary on `111.1.2.27:28081` and a temporary in-container HTTP check both returned 200 for a real plan and mock-up; the running dashboard was not rebuilt or restarted.
-- Gotcha: the iframe needs `/planning/plans/{id}/mockups/{page}`; registering only the page route leaves a 404 frame.
-- Left: owner review/merge and deployment from main. Retarget this stacked PR to main before merging PR #925, per the stacked-PR rule.
+## Decisions
+- PR #358 already supplies the live approval page and decide API; this round changes only the stale documentation heading.
+- Phase 2 is marked built 2026-12-12 with the LAN URL; Phase 2b remains scheduled/pending.
+
+## Discoveries
+- `origin/main` still had the old heading despite merged PR #358.
+- The live page returned HTTP 200 and exposed Approve/Reject controls.
+- PR #922 is open and MERGEABLE; build, vet, and the full Go test suite passed.
+- The pre-existing handoff was from another chat-catchup round; its “no state” and “bot was down” wording was stale.
+
+## Gotchas
+- Keep `notes/**` out of the feature PR; conversation and standing notes remain working-tree only.
+- No service restart is needed for this documentation-only change.
+
+## Left
+- Phase 2b digest line remains scheduled/pending.
+- Owner review and merge of PR #922 remain.

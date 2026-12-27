@@ -34,6 +34,11 @@ table { width:100%; border-collapse:collapse; font-size:.83rem; margin-top:8px; 
 th { text-align:left; color:var(--muted); font-size:.72rem; text-transform:uppercase; letter-spacing:.05em; font-weight:500; padding:6px 10px; border-bottom:1px solid var(--line2); white-space:nowrap; }
 td { padding:8px 10px; border-bottom:1px solid var(--line); color:var(--text2); vertical-align:top; }
 .done { color:var(--good); font-weight:650; } .timeout { color:var(--warn); font-weight:650; } .preempted,.error { color:var(--crit); font-weight:650; }
+a.plan { color:var(--violet); text-decoration:none; }
+a.plan:hover { text-decoration:underline; }
+td.nowrap { white-space:nowrap; }
+td.error { overflow-wrap:anywhere; }
+#finished { margin-top:8px; }
 </style>
 </head>
 <body>
@@ -56,6 +61,9 @@ td { padding:8px 10px; border-bottom:1px solid var(--line); color:var(--text2); 
 
 <h2>Waiting plans</h2>
 <div id="plans"></div>
+
+<h2>Finished plans</h2>
+<div id="finished"></div>
 
 <h2>Night schedule</h2>
 <div class="card">
@@ -114,6 +122,35 @@ td { padding:8px 10px; border-bottom:1px solid var(--line); color:var(--text2); 
     wrap.appendChild(t);
     box.appendChild(wrap);
   }
+  function finished() {
+    var box = $('finished');
+    if (view.finished_error) {
+      box.textContent = '';
+      var p = document.createElement('p');
+      p.className = 'sub';
+      p.textContent = 'Could not read the job store: ' + view.finished_error;
+      box.appendChild(p);
+      return;
+    }
+    var rows = view.finished || [];
+    table(box, ['Plan', 'Finished', 'Tasks', 'Status'], rows.map(function (f) {
+      return [
+        {text: f.title || f.id},
+        {text: when(f.finished), cls: 'nowrap'},
+        {text: String(f.tasks), cls: 'nowrap'},
+        f.status === 'failed' ? {text: 'failed: ' + (f.error || 'no error text'), cls: 'error'} : {text: 'done', cls: 'done'}
+      ];
+    }), 'No finished plans yet.');
+    var trs = box.querySelectorAll('tr');
+    for (var i = 1; i < trs.length; i++) {
+      var td = trs[i].cells[0], f = rows[i - 1], a = document.createElement('a');
+      a.className = 'plan';
+      a.href = '/planning/plans/' + encodeURIComponent(f.id);
+      a.textContent = f.title || f.id;
+      td.textContent = '';
+      td.appendChild(a);
+    }
+  }
   function headline() {
     var s = view.service, n = s.pending_plans + s.running_plans;
     if (!view.schedule.enabled) return ['Off', ''];
@@ -142,6 +179,7 @@ td { padding:8px 10px; border-bottom:1px solid var(--line); color:var(--text2); 
       var state = p.status === 'running' ? 'running' : (p.model === sel ? 'held until the next window' : 'not for the night planner');
       return [p.title || p.id, age(p.created), p.model || '—', p.held || state];
     }), view.plans_error ? 'Could not read the job store: ' + view.plans_error : 'No plans are waiting.');
+    finished();
     table($('history'), ['Started', 'Why', 'Minutes', 'Plans', 'Outcome', 'Error'], view.history.map(function (r) {
       return [when(r.started_at), r.reason, Math.round(r.minutes), r.plans_before + ' → ' + r.plans_after,
         {text: r.outcome, cls: r.outcome}, r.error || ''];

@@ -24,6 +24,10 @@
 #   agent-run    systemd unit agent-run                    -> reset-failed + start ONLY
 #                 when state is "failed" (crash-loop past the start limit); an
 #                 intentional stop (dashboard Stop button) is left alone
+#   queue        ready jobs with no round running, a swap the queue is waiting for that
+#                 never happens, or a swap that never finishes -> `jarvis-jobs fixnow`
+#                 (one per cause per hour); still stuck at twice the limit ->
+#                 agent-run-restart --now
 #   logwatch     tails ~/.local/state/jarvis/agent.log from a tracked byte offset and
 #                 acts on round deaths carrying ECONNREFUSED / "Connection refused" /
 #                 terminal_reason api_error: probes the brain, restarts it if down,
@@ -81,10 +85,18 @@ INTERVAL="${WD_INTERVAL:-60}"
 MAX_RESTARTS="${WD_MAX_RESTARTS:-3}"
 BRAIN_GRACE_S="${WD_BRAIN_GRACE_S:-600}"
 NOTIFY_CMD="${WD_NOTIFY_CMD:-jarvis-discord notify}"
+RESOURCED_URL="${WD_RESOURCED_URL:-http://172.17.0.1:9104}"
+JOBS_CMD="${WD_JOBS_CMD:-jarvis-jobs}"
+AGENTRUN_RESTART_CMD="${WD_AGENTRUN_RESTART_CMD:-agent-run-restart --now}"
+# Time limits for check_queue_flow. SWAP_BUSY_S is above the brain's own load
+# limit (jarvis-swap, BRAIN_LOAD_WAIT_S=900).
+QUEUE_STALL_S="${WD_QUEUE_STALL_S:-600}"
+SWAP_PENDING_S="${WD_SWAP_PENDING_S:-600}"
+SWAP_BUSY_S="${WD_SWAP_BUSY_S:-1200}"
 MAINT_FILE="$STATE/engine-maintenance"
 OFFSET_FILE="$STATE/offset"
 
-mkdir -p "$STATE/restarts" "$STATE/esc"
+mkdir -p "$STATE/restarts" "$STATE/esc" "$STATE/stall"
 
 log() {
   echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"
@@ -416,6 +428,76 @@ check_agent_run() {
   esac
 }
 
+# round_running — a brain, iGPU or photo round is in flight. Cloud rounds do
+# not count: they run beside a stuck local queue.
+round_running() {
+  if [[ -n "${WD_ROUND_PROBE_CMD:-}" ]]; then $WD_ROUND_PROBE_CMD; return; fi
+  pgrep -f 'jarvis-jobs run .*-driver (local|igpu|superagent)' >/dev/null
+}
+
+# stalled <key> <limit-s> <0|1> <what> — time one condition across passes. It
+# has to hold on every pass for the whole limit; one good pass resets it.
+stalled() {
+  local key="$1" limit="$2" bad="$3" what="$4" f="$STATE/stall/$1" now since last age
+  if [[ "$bad" != 1 ]]; then rm -f "$f"; return 0; fi
+  now=$(date +%s)
+  since=$(cat "$f" 2>/dev/null)
+  if ! [[ "$since" =~ ^[0-9]+$ ]]; then echo "$now" > "$f"; return 0; fi
+  age=$(( now - since ))
+  (( age >= limit )) || return 0
+  last=$(cat "$f.fixnow" 2>/dev/null || echo 0)
+  if (( now - last >= 3600 )); then
+    log "stalled($key) for ${age}s: $what"
+    if $JOBS_CMD fixnow -source watchdog -title "stalled ${key}: ${what}" -instructions "The watchdog saw this for ${age}s: ${what}. Find the cause and get the queue moving again. Look at: jarvis-jobs list ready; curl -s ${RESOURCED_URL}/state; the ends of ~/.local/state/jarvis/agent.log, resourced.log and swap.log. If one job blocks the others, put it on hold with: jarvis-jobs hold <id> <reason>. Do not cut off a game or a voice call." >/dev/null 2>&1; then
+      echo "$now" > "$f.fixnow"
+      notify "stuck for $(( age / 60 )) min: ${what}. Triggered a !fixnow (it runs on the iGPU model if the brain is out)."
+    else
+      escalate "stall-$key" "stuck for $(( age / 60 )) min: ${what}, and the !fixnow could not be queued"
+    fi
+    return 0
+  fi
+  # The !fixnow did not get things moving either: the loop itself is stuck.
+  if (( age >= 2 * limit )) && ! round_running; then
+    if restart_limit agentrun; then
+      log "stalled($key) for ${age}s, !fixnow did not start: restarting agent-run"
+      if $AGENTRUN_RESTART_CMD >/dev/null 2>&1; then
+        rm -f "$f"   # the restarted loop gets a full limit of its own
+        notify "still stuck after the !fixnow (${what}); restarted agent-run"
+      else
+        escalate "stall-$key" "agent-run is stuck and could not be restarted (${what})"
+      fi
+    else
+      escalate "stall-$key" "still stuck after $MAX_RESTARTS restarts: ${what}"
+    fi
+  fi
+}
+
+# check_queue_flow — nothing else notices a queue that is up but not moving
+# (2026-12-25..27: 34 h with every service healthy and the GPU idle).
+check_queue_flow() {
+  # A stopped loop, or one that asks before each job, is allowed to wait.
+  if [[ "$(systemctl is-active "$AGENTRUN_UNIT" 2>/dev/null)" != active ||
+        "$($JOBS_CMD fullauto 2>/dev/null)" == off* ]]; then
+    rm -f "$STATE"/stall/queue "$STATE"/stall/swap-pending "$STATE"/stall/swap-busy
+    return 0
+  fi
+  local st reason busy=0 pending=0 queue=0 next=""
+  st=$(curl -s -m 8 "$RESOURCED_URL/state" 2>/dev/null)
+  [[ "$st" == *'"swap":{"busy":true'* ]] && busy=1
+  # The reason of a closed window that has work (resources.DecideWindow).
+  # "rule 3" and min_residency are normal holds.
+  reason=$(sed -n 's/.*"window":{"open":false.*"reason":"\(queued GPU work[^"]*\)".*/\1/p' <<<"$st")
+  [[ -n "$reason" && "$reason" != *"rule 3"* && "$reason" != *min_residency* ]] && pending=1
+  # `next` skips what may not run now (a game, a swap window), so a job it
+  # offers while no round runs is a job the loop should have started.
+  if ! round_running && next=$($JOBS_CMD next -lane local 2>/dev/null) && [[ -n "$next" ]]; then
+    queue=1
+  fi
+  stalled swap-busy "$SWAP_BUSY_S" "$busy" "a brain swap started and never finished"
+  stalled swap-pending "$SWAP_PENDING_S" "$pending" "GPU work is queued but the brain swap for it never happens"
+  stalled queue "$QUEUE_STALL_S" "$queue" "jobs are ready but none is running (next: ${next%%$'\t'*})"
+}
+
 # watch_agent_log — scan newly-appended bytes of the AI log for the incident's
 # failure signature and act. The offset advances by the region read, so each
 # line is seen exactly once; a rotated/truncated file resets to the new start.
@@ -433,6 +515,7 @@ watch_agent_log() {
   if (( off > size )); then
     log "agent.log rotated/truncated (was $off, now $size) — resuming from the top"
     off=0
+    echo 0 > "$OFFSET_FILE"
   fi
   if (( off >= size )); then
     return 0
@@ -469,6 +552,7 @@ run_checks() {
   check_worker
   check_chat
   check_agent_run
+  check_queue_flow
   watch_agent_log
 }
 

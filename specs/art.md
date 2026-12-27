@@ -4,7 +4,7 @@ name: Art service (photo generation + gallery)
 summary: Z-Image-Turbo text-to-image, FLUX.2 klein reference images and the Ideogram 4.6 Dev fp8 image editor on the 4090, plus the LAN photo gallery with a send form.
 group: media
 kind: container
-status: active
+status: optional  # up only inside a photo swap window — see Verify live
 compose: [art]
 binaries: [scripts/art_service.py, scripts/install_art.sh, scripts/install_klein.sh, scripts/install_ideogram.sh, scripts/jarvis-art, scripts/test_art_service.py]
 deploy_on: [scripts/art_service.py, scripts/install_art.sh]
@@ -73,7 +73,11 @@ first; ~18 GB, magic-prompt LoRA skipped). After a Dockerfile change:
 
 ## Verify live
 
-Only meaningful inside a swap window:
+Only meaningful inside a swap window: art is `status: optional` on the
+map for exactly that reason — `jarvis-swap out` brings it up
+(`docker compose up -d art bench`) and `jarvis-swap in` stops it again,
+so "down" between windows is the normal state, not a fault. The map's
+dot stays neutral for an optional node whose probe fails.
 
     curl -s 127.0.0.1:8120/health    # ideogram_weights / ideogram_loaded
     curl -s 127.0.0.1:8120/generate -H 'content-type: application/json' \
@@ -90,9 +94,10 @@ Only meaningful inside a swap window:
 - Model load needs ~33 GB RAM; with the brain up that risks OOM.
 - A dead pipeline still reports `loaded:true` + `status:"ok"` with a
   non-empty `error` (2026-12-10: "pipeline load failed: CUDA error: out
-  of memory") — `jarvis-swap`'s load check (`art_health_ok`) requires
-  loaded:true AND status:"ok" AND no error, so such a window aborts
-  instead of being reported as successful.
+  of memory") — `jarvis-swap`'s load check (`art_health_ok`) and
+  `internal/art.Client.Health` require loaded:true AND status:"ok" AND
+  no error, so such a window or worker wait aborts instead of being
+  reported as successful.
 - Ideogram is fully GPU-resident: it cannot run while the brain holds
   VRAM (503 after the wait), and a non-commercial licence covers it
   (fine for home use; no serving it to others).
