@@ -50,7 +50,7 @@ Serves the models behind a small HTTP API so the rest of the stack
   GET  /refs/N    -> a staged reference image (basename only, no
                      traversal)
 
-The brain (llama.cpp) owns ~20 GB of the 4090's 24.5 GB and the model is
+The brain owns ~23 GB of the 4090's 24.0 GB and the model is
 bigger than the remainder in every component, so the pipeline runs with
 enable_sequential_cpu_offload(): each submodule streams to the GPU just
 before its forward pass and back to RAM after. Tens of seconds per image
@@ -186,9 +186,9 @@ def load_pipeline():
     import torch
     from diffusers import DiffusionPipeline
 
-    # The brain owns ~20 GB of the 4090 (and this very session runs on it),
-    # leaving only a few GB. The whole art model is bigger than that slice
-    # in any single component (transformer ~11.5 GB bf16, text encoder
+    # The brain owns ~23 GB of the 4090's 24.0 GB (and this very session
+    # runs on it), leaving only ~1 GB. The whole art model is bigger than
+    # that slice in any single component (transformer ~11.5 GB bf16, text encoder
     # ~3.75 GB), so use sequential CPU offload: every submodule streams to
     # the GPU just before its forward pass and back to RAM after. Tens of
     # seconds per image instead of a few — acceptable for on-demand art.

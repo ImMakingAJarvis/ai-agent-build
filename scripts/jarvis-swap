@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # jarvis-swap — swap the Jarvis brain out of the 4090 for GPU capability
 # work and back again. Runbook: docs/brain-swap.md. The brain holds
-# ~17.6 GB of the 4090's 24.5 GB; needs_brain_out capability workers (the
-# art/bench services) wait for 12 GB free before running, so such work
-# cannot run while the brain is loaded.
+# nearly all of the 4090's VRAM — the exact footprint drifts with the
+# model and config, so read the live numbers from `jarvis-stack-status`
+# (or docs/engine-choice.md) instead of trusting any figure quoted here;
+# needs_brain_out capability workers (the art/bench services) wait for
+# 12 GB free before running, so such work cannot run while the brain is
+# loaded.
 #
 # Since EVB-27 the window is driven by resourced — the VRAM/RAM ledger's
 # window controller (plan §3.6, rules 3–4): it opens the window when
@@ -58,6 +61,13 @@
 #                   window it does not own — a game/capability window stays
 #                   as it is and the voice session degrades (normal LLM
 #                   path) instead.
+#       --planning  the window serves the planner (specs/planner.md): no photo
+#                   services; starts the planner engine (compose service
+#                   `planner-engine`, 127.0.0.1:11437) and returns without
+#                   waiting for its model to load. resourced opens and closes
+#                   it for the planner (POST/DELETE /window/planning). Refused
+#                   before the brain is touched when the engine image is not
+#                   built.
 #       --bare      start nothing in the window (jarvis-benchrun: the
 #                   benchmark brings its own server and needs the whole card)
 #       --maintain  watchdog window length (default 4h; 45s|30m|2h|seconds)
@@ -138,6 +148,11 @@ MOSHI_LOAD_WAIT_S=1200          # load + warmup; first window adds the ~15 GB HF
 VOICECHAT_URL="http://127.0.0.1:8125"
 VOICECHAT_HEALTH_PATH="/v1/realtime/health"
 VOICECHAT_LOAD_WAIT_S=600       # the bundle is prefetched; this is load + warmup only
+# The planner engine (specs/engine-tandem-planner.md). It is started from the
+# deploy tree: $REPO is the agent's working checkout, on whatever branch.
+PLANNER_CT="${SWAP_PLANNER_CT:-jarvis-planner-engine}"
+PLANNER_IMAGE="${SWAP_PLANNER_IMAGE:-jarvis/planner-engine:local}"
+DEPLOY_TREE="${SWAP_DEPLOY_TREE:-/home/agent/deploy/ai-agent-build}"
 NOTIFY_CMD="${SWAP_NOTIFY_CMD:-jarvis-discord notify}"
 MAINTAIN_DEFAULT=4h
 VRAM_FREE_WANT_MB=12500     # art's min_free gate is 12 GB; leave headroom
@@ -152,8 +167,10 @@ DRY_RUN=0
 mkdir -p "$STATE"
 
 log() {
-  echo "$(date '+%Y-%m-%d %H:%M:%S') [jarvis-swap] $*"
-  echo "$(date '+%Y-%m-%d %H:%M:%S') [jarvis-swap] $*" >> "$LOG"
+  # Keep the writer's zone in the data: the dashboard localises this instant
+  # in the viewer's timezone. Legacy lines without an offset are still read.
+  echo "$(date '+%Y-%m-%dT%H:%M:%S%z') [jarvis-swap] $*"
+  echo "$(date '+%Y-%m-%dT%H:%M:%S%z') [jarvis-swap] $*" >> "$LOG"
 }
 
 notify() {
@@ -380,6 +397,27 @@ api_check() {
   return 1
 }
 
+# start_planner_engine — bring the planner engine's container up. Never builds
+# (a CUDA build takes half an hour, with the brain out). An existing container
+# is the fallback when compose cannot run here.
+start_planner_engine() {
+  if [[ "$DRY_RUN" == 1 ]]; then
+    log "[DRY-RUN] would start $PLANNER_CT"
+    return 0
+  fi
+  if [[ -z "${RABBITMQ_PASS:-}" && -r "$HOME/.config/jarvis/rabbitmq-pass.env" ]]; then
+    # docker-compose.yml refuses to parse without it
+    local RABBITMQ_PASS
+    RABBITMQ_PASS=$(sed -n 's/^RABBITMQ_PASS=//p' "$HOME/.config/jarvis/rabbitmq-pass.env" | head -1)
+    export RABBITMQ_PASS
+  fi
+  docker compose -p ai-agent-build --project-directory "$DEPLOY_TREE" \
+    -f "$DEPLOY_TREE/docker-compose.yml" --profile planner \
+    up -d --no-build --no-deps planner-engine && return 0
+  log "WARNING: compose could not start planner-engine — starting the existing container"
+  docker start "$PLANNER_CT"
+}
+
 parse_dur() {
   local d="${1//[[:space:]]/}"
   if [[ "$d" =~ ^([0-9]+)$ ]]; then
@@ -555,17 +593,40 @@ cmd_status() {
 ########################################
 # count_local_rounds echoes the ids of the running agent-job rounds whose
 # spec driver is local (or unreadable — when in doubt, assume the brain):
-# only those use the 4090, so only those block a swap out. The round guard
-# in cmd_out and wait_for_quiet count the same way.
+# only those use the 4090, so only those block a swap out. Photo-tagged
+# jobs are code executors, not brain rounds, even with a local driver;
+# exclude them before applying the driver check. The round guard in
+# cmd_out and wait_for_quiet count the same way.
 count_local_rounds() {
-  local running id drv local_rounds=""
+  local running id drv tags job_info local_rounds=""
   running=$(jarvis-jobs list running 2>/dev/null | awk '$1 == "running" {print $2}')
   for id in $running; do
-    # First line only: a body can carry a stale "driver:" line.
-    drv=$(jarvis-jobs show "$id" 2>/dev/null | sed -n 's/^driver: //p' | head -1)
+    # First line only: a body can carry a stale "driver:" or "tags:" line.
+    job_info=$(jarvis-jobs show "$id" 2>/dev/null)
+    drv=$(printf '%s\n' "$job_info" | sed -n 's/^driver: //p' | head -1)
+    tags=$(printf '%s\n' "$job_info" | sed -n 's/^tags: //p' | head -1)
+    if printf '%s\n' "$tags" | tr ',' '\n' | grep -q '^[[:space:]]*photo[[:space:]]*$'; then
+      continue
+    fi
     [[ "$drv" == "local" || -z "$drv" ]] && local_rounds="${local_rounds:+$local_rounds }$id"
   done
   printf '%s' "$local_rounds"
+}
+
+# count_ids IDS — how many ids a count_local_rounds result holds. The ids
+# come back space-separated on ONE line, so counting lines (`printf '%s\n'
+# | grep -c .`) always answers 1: the live log read "wait: 1 local round(s)
+# in flight (benchrun-dashboard plane-run_task-0195f3c5…
+# plane-run_task-72fce394…)" on 2026-12-22 with three rounds up, and the
+# guard's "≥2 rounds" branch was unreachable. Both the guard and the wait
+# count through here so the two cannot diverge (same reason
+# count_local_rounds exists).
+count_ids() {
+  local s="${1:-}"
+  [[ -n "$s" ]] || { printf '0'; return 0; }
+  local -a ids
+  read -ra ids <<< "$s"
+  printf '%s' "${#ids[@]}"
 }
 
 # wait_for_quiet SECS POLL — the --wait lease primitive: poll until no
@@ -580,8 +641,7 @@ wait_for_quiet() {
   deadline=$(( $(date +%s) + secs ))
   while :; do
     ids=$(count_local_rounds)
-    n=$(printf '%s\n' "$ids" | grep -c . || true)
-    [[ -n "$ids" ]] || n=0
+    n=$(count_ids "$ids")
     if [[ "$n" -eq 0 ]]; then
       return 0
     fi
@@ -595,7 +655,7 @@ wait_for_quiet() {
 }
 
 cmd_out() {
-  local maintain="$MAINTAIN_DEFAULT" forcaps="" jobs="" reason="GPU capability work" job="" force=0 bump="$SWAP_PRIORITY_DEFAULT" game=0 voice=0 voice_engine="" already_out=0 wait=0 wait_secs=1800 bare=0
+  local maintain="$MAINTAIN_DEFAULT" forcaps="" jobs="" reason="GPU capability work" job="" force=0 bump="$SWAP_PRIORITY_DEFAULT" game=0 voice=0 voice_engine="" already_out=0 wait=0 wait_secs=1800 bare=0 planning=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --for) forcaps="$2"; shift 2 ;;
@@ -607,6 +667,7 @@ cmd_out() {
       --force) force=1; shift ;;
       --wait) wait=1; shift ;;
       --bare) bare=1; shift ;;
+      --planning) planning=1; shift ;;
       --wait-secs)
         [[ "${2:-}" =~ ^[0-9]+$ ]] || { echo "bad --wait-secs: $2 (want seconds)" >&2; return 2; }
         wait_secs="$2"; shift 2 ;;
@@ -624,6 +685,15 @@ cmd_out() {
   [[ "$game" == 1 && "$reason" == "GPU capability work" ]] && reason="Steam game active"
   [[ "$voice" == 1 && -z "$forcaps" ]] && forcaps="voice"
   [[ "$voice" == 1 && "$reason" == "GPU capability work" ]] && reason="voice call session"
+
+  if [[ "$planning" == 1 ]]; then
+    [[ -z "$forcaps" ]] && forcaps="planning"
+    [[ "$reason" == "GPU capability work" ]] && reason="planning"
+    if [[ "$DRY_RUN" == 0 ]] && ! docker image inspect "$PLANNER_IMAGE" >/dev/null 2>&1; then
+      log "ABORT: $PLANNER_IMAGE is not built — the brain was not touched"
+      return 1
+    fi
+  fi
 
   log "=== swap OUT (for=${forcaps:-none} maintain=${maintain} jobs=${jobs:-none} reason=${reason} game=${game} voice=${voice} wait=${wait}) ==="
 
@@ -664,8 +734,7 @@ cmd_out() {
   # invariant 1 wins over the wait.
   local local_rounds n
   local_rounds=$(count_local_rounds)
-  n=$(printf '%s\n' "$local_rounds" | grep -c . || true)
-  [[ -n "$local_rounds" ]] || n=0
+  n=$(count_ids "$local_rounds")
   if [[ "$n" -ge 2 ]]; then
     log "ABORT: $n local rounds are in flight ($local_rounds); do not swap out under them"
     # A game keepalive retries every 60 s while a round runs: logging is
@@ -710,6 +779,7 @@ cmd_out() {
           docker stop jarvis-engine-voice >/dev/null 2>&1 || true   # a call engine, if up, holds the game's VRAM
           docker stop jarvis-moshi >/dev/null 2>&1 || true         # same for Moshi (its 7B holds ~16 GB)
           docker stop jarvis-voicechat >/dev/null 2>&1 || true     # and VoiceChat (~14.6 GB)
+          docker stop "$PLANNER_CT" >/dev/null 2>&1 || true
           jarvis-watchdog maintain "$maintain" "game swap window: $reason" || log "WARNING: could not re-arm the watchdog maintenance window"
           window_state_write "$forcaps" "$reason"
         else
@@ -729,6 +799,10 @@ cmd_out() {
         # instead (the brain is down, so that is the iGPU fallback) —
         # no double tenant, no stolen window.
         log "ABORT: the window is already open for ${for_list:-?} — voice will not take a window it does not own (the call degrades to the normal LLM path)"
+        return 1
+      fi
+      if [[ "$planning" == 1 ]]; then
+        log "ABORT: a window is already open — planning waits for its own"
         return 1
       fi
       log "brain already down and a maintenance window is active — window already open"
@@ -858,6 +932,8 @@ cmd_out() {
     fi
   elif [[ "$game" == 1 ]]; then
     log "game window: no photo services — the 4090's VRAM is the game's"
+  elif [[ "$planning" == 1 ]]; then
+    start_planner_engine || { log "ERROR: could not start the planner engine"; return 1; }
   elif [[ "$bare" == 1 ]]; then
     log "bare window: nothing to start — the 4090 is the caller's"
   else
@@ -929,6 +1005,8 @@ cmd_out() {
     else
       notify "brain swap OUT: voice call in progress ($reason). The brain is out and the call engine is on :11436; it ends on goodbye or 5 quiet minutes (window until ${until:-?})."
     fi
+  elif [[ "$planning" == 1 ]]; then
+    notify "brain swap OUT: planning ($reason). The brain is out and the planner has the 4090; a message, a call or a game brings the brain back (window until ${until:-?})."
   elif [[ "$bare" == 1 ]]; then
     notify "brain swap OUT: brain paused for $reason (window until ${until:-?}). It comes back by itself when the work is done."
   else
@@ -967,6 +1045,7 @@ cmd_in() {
       docker stop jarvis-engine-voice >/dev/null 2>&1 || true
       docker stop jarvis-moshi >/dev/null 2>&1 || true
       docker stop jarvis-voicechat >/dev/null 2>&1 || true
+      docker stop "$PLANNER_CT" >/dev/null 2>&1 || true
     else
       log "[DRY-RUN] would run: jarvis-watchdog maintain off"
     fi
@@ -989,6 +1068,7 @@ cmd_in() {
       docker stop jarvis-engine-voice >/dev/null 2>&1 || true
       docker stop jarvis-moshi >/dev/null 2>&1 || true
       docker stop jarvis-voicechat >/dev/null 2>&1 || true
+      docker stop "$PLANNER_CT" >/dev/null 2>&1 || true
     else
       log "[DRY-RUN] would run: docker compose stop art bench; docker stop jarvis-engine-voice; docker stop jarvis-moshi; docker stop jarvis-voicechat"
     fi

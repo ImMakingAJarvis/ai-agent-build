@@ -33,13 +33,19 @@ if [[ -f "$NOTES_DIR/jarvis-watchdog.disabled" ]]; then
   echo "==> $NOTES_DIR/jarvis-watchdog.disabled exists; not starting"
   exit 0
 fi
-if pgrep -f '/usr/local/bin/jarvis-watchdog' >/dev/null; then
-  echo "==> jarvis-watchdog already running; enabled for next boot, not starting a second copy"
-  exit 0
-fi
-
-echo "==> Starting jarvis-watchdog"
-sudo systemctl start jarvis-watchdog
+# Restart, not start-behind-a-running-guard: `systemctl start` is a no-op on
+# a running unit, and the old guard exited here whenever a watchdog was
+# already running — so re-installing after a code update installed the new
+# script but left the OLD jarvis-watchdog serving until someone restarted it
+# by hand (the spec's Deploy line carried that manual restart as a
+# workaround; same class of bug as #821, fixed for github-bridge in PR #876).
+# `systemctl restart` applies the script installed above whether the unit is
+# active or not and never starts a second copy — systemd owns the unit.
+# Restarting mid-flight is safe: all watchdog state (hourly restart caps,
+# escalation markers, log offsets, maintenance windows) lives in files under
+# ~/.local/state/jarvis/watchdog/.
+echo "==> Restarting jarvis-watchdog (applies the script installed above)"
+sudo systemctl restart jarvis-watchdog
 sleep 2
 if systemctl is-active --quiet jarvis-watchdog; then
   echo "==> jarvis-watchdog is active"

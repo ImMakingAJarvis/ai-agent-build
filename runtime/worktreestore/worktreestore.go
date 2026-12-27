@@ -57,6 +57,14 @@ const (
 // stops, it is never forced).
 var ErrHooksPathConflict = errors.New("worktreestore: core.hooksPath conflict")
 
+// ErrNotWorktree means the instance directory exists under TreesRoot but is
+// not a registered worktree of the mirror — a leftover (a stray directory, a
+// clone dropped there by another flow, a pruned registration whose directory
+// was recreated). Release cannot `git worktree remove` it and does not
+// delete it automatically: it may hold unreviewed content. The caller sees
+// the sentinel (jarvis-worktree exits 3) and leaves it for a human.
+var ErrNotWorktree = errors.New("worktreestore: not a registered git worktree")
+
 // Store is a worktree store rooted at ReposRoot (mirrors) and TreesRoot
 // (instance worktrees). Zero values are not usable; set both roots.
 type Store struct {
@@ -239,6 +247,12 @@ func (s *Store) Release(ctx context.Context, slug, instanceID string) error {
 	case statErr != nil && registered:
 		_, err := gitRun(ctx, mirror, "worktree", "prune")
 		return err // dangling registration
+	case !registered:
+		// Directory exists but git does not know it as a worktree:
+		// `git worktree remove` would fail with exit 128 ("is not a
+		// working tree"). Do not delete blindly — it may hold
+		// unreviewed content — surface the sentinel instead.
+		return fmt.Errorf("release %s/%s: %w", slug, instanceID, ErrNotWorktree)
 	}
 	if err := mgr.Remove(ctx, instanceID); err != nil {
 		return fmt.Errorf("worktreestore: release %s/%s: %w", slug, instanceID, err)

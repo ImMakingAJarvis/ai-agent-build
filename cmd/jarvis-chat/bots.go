@@ -330,6 +330,11 @@ func (h *botHub) startBotLocked(spec botSpec) {
 		Token:        spec.token,
 		OwnerID:      spec.ownerID,
 		RefuseNotice: fmt.Sprintf("This bot belongs to %s; it only talks to them.", spec.user.DisplayName),
+		// Missed DMs: Discord does not queue gateway events for a bot that
+		// is down, so the cursor file lets this bot fetch and run whatever
+		// arrived while it was away (internal/chat/catchup.go).
+		StateFile:     catchUpStateFile(spec.user.ID),
+		CatchUpWindow: catchUpWindow(),
 	})
 	if err != nil {
 		log.Printf("jarvis-chat: bot for %s failed to start: %v", spec.user.ID, err)

@@ -12,6 +12,7 @@ at import time (THINK_DIGEST_STATE exists for tests), so the scratch
 repo/state must be set before the import.
 """
 
+import json
 import os
 import sys
 import tempfile
@@ -28,11 +29,26 @@ AUDITS = os.path.join(_TMP, "notes", "audits")
 
 
 def _note(name, heading):
-    os.makedirs(IDEAS, exist_ok=True)
-    p = os.path.join(IDEAS, name)
+    os.makedirs(td.IDEAS, exist_ok=True)
+    p = os.path.join(td.IDEAS, name)
     with open(p, "w") as f:
         f.write(f"# {heading}\n\nbody\n")
     return p
+
+
+def _selection_setup():
+    root = tempfile.mkdtemp(prefix="think-digest-selection-")
+    saved = (td.IDEAS, td.MARKER)
+    td.IDEAS = os.path.join(root, "notes", "ideas")
+    td.MARKER = os.path.join(root, "state", "think-digest.last")
+    os.makedirs(td.IDEAS)
+    return root, saved
+
+
+def _write_marker(state):
+    os.makedirs(os.path.dirname(td.MARKER), exist_ok=True)
+    with open(td.MARKER, "w") as f:
+        json.dump(state, f)
 
 
 def test_clip_title_short_unchanged():
@@ -120,7 +136,60 @@ def test_budget_valve_drops_lines_instead_of_overflowing():
 
 def test_read_marker_missing_file_falls_back_to_24h():
     now = 1_000_000.0
-    assert td.read_marker(now) == now - 86400
+    saved = td.MARKER
+    td.MARKER = os.path.join(_TMP, "missing-marker")
+    try:
+        assert td.read_marker(now) == {"epoch": now - 86400, "seen_hashes": []}
+    finally:
+        td.MARKER = saved
+
+
+def test_legacy_epoch_marker_is_still_accepted():
+    root, saved = _selection_setup()
+    try:
+        os.makedirs(os.path.dirname(td.MARKER))
+        with open(td.MARKER, "w") as f:
+            f.write("2000")
+        assert td.read_marker(4000) == {"epoch": 2000.0, "seen_hashes": []}
+    finally:
+        td.IDEAS, td.MARKER = saved
+
+
+def test_same_note_touched_again_is_not_relisted():
+    root, saved = _selection_setup()
+    try:
+        p = _note("touched.md", "Touched note")
+        os.utime(p, (3000, 3000))
+        _write_marker({"epoch": 2000, "seen_hashes": [{
+            "hash": td.file_hash(p), "path": p, "seen_at": 2500,
+        }]})
+        assert td.notes_since(td.read_marker(4000)) == []
+    finally:
+        td.IDEAS, td.MARKER = saved
+
+
+def test_new_note_with_unseen_content_is_listed():
+    root, saved = _selection_setup()
+    try:
+        p = _note("new.md", "New note")
+        os.utime(p, (3000, 3000))
+        _write_marker({"epoch": 2000, "seen_hashes": []})
+        assert td.notes_since(td.read_marker(4000)) == [p]
+    finally:
+        td.IDEAS, td.MARKER = saved
+
+
+def test_seen_entries_older_than_30_days_are_pruned():
+    root, saved = _selection_setup()
+    try:
+        now = 4_000_000.0
+        recent = {"hash": "recent", "path": "recent.md", "seen_at": now - 100}
+        old = {"hash": "old", "path": "old.md",
+               "seen_at": now - 31 * 86400}
+        _write_marker({"epoch": now - 100, "seen_hashes": [old, recent]})
+        assert td.read_marker(now)["seen_hashes"] == [recent]
+    finally:
+        td.IDEAS, td.MARKER = saved
 
 
 def _audit(name, heading):

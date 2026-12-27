@@ -8,7 +8,7 @@ status: active
 units: [jarvis-modelfetch.service]
 binaries: [scripts/jarvis-modelfetch, scripts/install_modelfetch.sh]
 ports: ["— (no listener)"]
-docs: [docs/model-retention.md]
+docs: [docs/benchmark-runner.md, docs/model-retention.md]
 depends_on: []
 ---
 
@@ -80,8 +80,23 @@ The first install is by hand, as for any new unit
 ## Verify live
 
     systemctl is-active jarvis-modelfetch && jarvis-modelfetch list
+    curl -s http://111.1.2.27:8080/api/models/library   # alive:true, present:true
 
 The list shows the brain's weights and the other models on the drives.
+
+First install verified live 2026-12-22 (`scripts/install_modelfetch.sh`):
+the unit is active and enabled; `library.json` appears within seconds and
+is rewritten every 2 s (75 models found on the drives at install time,
+973 GB free); `GET /api/models/files?repo=…` returns the quants with
+label, size and a fit hint; and one real download through
+`POST /api/models/download` (ggml-org/models,
+`tinyllamas/stories15M-be.Q8_0.gguf`, 26,671,328 bytes) went queued →
+downloading → done in ~6 s. The file landed at
+`STORE/library/ggml-org/models/tinyllamas/` under its real name with a
+`.source.json` beside it; its sha256 (`ddaf00a2…c6e24aa`) matches the
+source metadata and was re-checked independently with `sha256sum`. That
+27 MB test file is still in the library — harmless, delete by hand if
+you want it gone.
 
 ## Failure modes
 
