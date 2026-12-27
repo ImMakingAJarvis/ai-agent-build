@@ -41,6 +41,12 @@ database; the service does the rest. See docs/benchmark-runner.md.
   written atomically for the dashboard to read without touching SQLite. A
   second thread (`Publisher`) rewrites `queue.json` at least every 15 s, also
   while a run is in flight, so its age says whether the service is alive.
+- `jarvis-benchrun compare [recipe...]` — the newest `done` run of each
+  recipe (all of them with no arguments), one table: metric names as rows,
+  recipes as columns, `-` where missing. Only the headline metrics:
+  `coding.checks_passed` (label-prefixed counts too) and names ending in
+  `.read` / `.write`. A run that ends `done` sends the same values in its
+  Discord line.
 - Recipes: `bench/recipes/<name>.json` — `cmd`, optional `preflight`
   (brain still up, must not touch the GPU), `cleanup`, `env`,
   `timeout_minutes`. The command writes `$RUN_DIR/metrics.jsonl` lines
