@@ -998,7 +998,7 @@ setInterval(qGalleryStatus, 30000);
     <tr>
       <td title="{{ .ID }}">{{ .Title }} <span class="qjob-id">{{ .ID }}</span></td>
       <td>{{ .File }}{{ if .Size }} ({{ .Size }} B){{ end }}</td>
-      <td>{{ .UploadedAt }}</td>
+      <td><span data-ts="{{ .UploadedAt }}" title="{{ .UploadedAt }}">{{ .UploadedAt }}</span></td>
       <td>{{ .JobStatus }}</td>
     </tr>
     {{ end }}
