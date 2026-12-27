@@ -22,8 +22,23 @@ func newSettingsSectionsServer(t *testing.T) *Server {
 	registryPath := filepath.Join(dir, "models.yaml")
 	registryData := `
 models:
-  - id: qwen4-35b-a3b
-    display_name: Qwen4 35B A3B
+  - id: deepseek-v4.1-flash-1214-q2
+    display_name: DeepSeek V4.1 Flash
+    location: local
+    engine: openai-compatible
+    endpoint: http://localhost:11437/v1
+    roles: [planner, designer]
+    context_tokens: 65536
+    vram_gb: 22
+    ram_gb: 100
+    thinking: ""
+    cost_per_mtok: 0
+    enabled: true
+    home_location: gpu
+    fallback_location: none
+    window: planning
+  - id: mistral-5-nano
+    display_name: Mistral 5 Nano
     location: local
     engine: ollama
     endpoint: http://localhost:11434/v1
@@ -125,8 +140,8 @@ func TestSettingsSectionsGet(t *testing.T) {
 	}
 
 	// Check that it has the expected fields.
-	if len(planFlow.Fields) != 5 {
-		t.Errorf("expected 5 fields in plan-flow, got %d", len(planFlow.Fields))
+	if len(planFlow.Fields) != 6 {
+		t.Errorf("expected 6 fields in plan-flow, got %d", len(planFlow.Fields))
 	}
 
 	// Check that it has values.

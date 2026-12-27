@@ -129,7 +129,9 @@ type Config struct {
 	// placement of the same capability. A queued lease is re-checked on
 	// the poll interval; when it is granted the worker re-consumes. A
 	// lost lease (revoked by the window controller) drains the in-flight
-	// delivery, then cancels the consumer. When the broker is unreachable
+	// delivery, then cancels the consumer. When resourced asks for the
+	// lease back (the GPU is over-committed), an idle worker unloads and
+	// releases it. When the broker is unreachable
 	// the worker fails open (assumes granted, warning logged) and
 	// re-syncs on the poll tick. nil = un-gated (the pre-lease behavior).
 	LeaseBroker LeaseBroker
@@ -342,9 +344,18 @@ func (w *Worker) leaseTick(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			w.lease.tick(ctx)
+			w.leasePoll(ctx)
 		}
 	}
+}
+
+// leasePoll is one lease poll: advance the state machine, then give the
+// lease back if resourced wants it and no request is in flight.
+func (w *Worker) leasePoll(ctx context.Context) {
+	w.lease.tick(ctx)
+	w.lease.yield(ctx,
+		func() bool { return w.inflight.Load() == 0 },
+		func() error { return w.unload(ctx, "the GPU is over-committed") })
 }
 
 // isLoaded reports whether the worker's resources are currently loaded.
@@ -1106,27 +1117,37 @@ func (w *Worker) maybeUnload(ctx context.Context) {
 	if idle < w.cfg.IdleS {
 		return
 	}
-	w.mu.Lock()
-	if !w.loaded.Load() {
-		w.mu.Unlock()
-		return
-	}
-	w.log.Printf("capworker %s: idle for %s, unloading", w.cfg.Cap, idle.Round(time.Second))
-	if err := w.cfg.Unload(ctx); err != nil {
+	if err := w.unload(ctx, "idle for "+idle.Round(time.Second).String()); err != nil {
 		w.log.Printf("capworker %s: unload failed, staying loaded: %v", w.cfg.Cap, err)
-		w.mu.Unlock()
 		return
 	}
-	w.loaded.Store(false)
-	w.metrics.SetLoaded(false)
-	w.workerEvent("unloaded", map[string]any{"capability": w.cfg.Cap, "location": w.cfg.Location, "idle_s": int(idle / time.Second)})
-	w.mu.Unlock()
 	// The resources are free: give the lease back so the ledger's
 	// remainder is real again (plan §3.6). Outside the critical section —
 	// the release is an HTTP round-trip to resourced. The worker re-asks
 	// on the Run loop's next pass (deferred by a poll interval) before it
 	// consumes again.
 	w.releaseLease(ctx)
+}
+
+// unload frees the worker's resources; a no-op when they are not loaded or
+// there is no Unload hook. The caller has checked that nothing is in flight.
+func (w *Worker) unload(ctx context.Context, why string) error {
+	if w.cfg.Unload == nil {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.loaded.Load() {
+		return nil
+	}
+	w.log.Printf("capworker %s: %s, unloading", w.cfg.Cap, why)
+	if err := w.cfg.Unload(ctx); err != nil {
+		return err
+	}
+	w.loaded.Store(false)
+	w.metrics.SetLoaded(false)
+	w.workerEvent("unloaded", map[string]any{"capability": w.cfg.Cap, "location": w.cfg.Location, "idle_s": int(time.Since(w.lastWorkTime()) / time.Second)})
+	return nil
 }
 
 // heartbeatLoop emits one worker.<name>.heartbeat event every

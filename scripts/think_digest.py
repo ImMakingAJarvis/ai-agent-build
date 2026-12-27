@@ -19,13 +19,18 @@ appended after the note links, unnumbered — the report is a deliverable, not a
 vote option, and before this the only channel it had was the audit round's own
 end-of-round notify, which gets lost.
 
-The marker is ~/.local/state/jarvis/think-digest.last (epoch seconds); a
-missing marker means "since 24 h ago". Env: JARVIS_REPO_DIR (where
+The marker is ~/.local/state/jarvis/think-digest.last. It is JSON with an
+``epoch`` and ``seen_hashes`` entries (content hash, path, and seen time);
+legacy epoch-only markers are still accepted. A missing marker means "since
+24 h ago". Idea notes are selected in the epoch window only when their
+SHA-256 has not already been digested, so touching a note does not re-send
+it. Seen entries are kept for 30 days. Env: JARVIS_REPO_DIR (where
 notes/ideas/ and notes/audits/ live), JARVIS_DATA_DIR (job store),
 THINK_DIGEST_STATE (marker path, for tests).
 """
 
 import glob
+import hashlib
 import json
 import os
 import subprocess
@@ -49,27 +54,104 @@ DASHBOARD = "http://111.1.2.27:8080"
 MAX_NOTES = 8
 MAX_TITLE = 100    # clip each note title so the links fit Discord's limit
 MSG_BUDGET = 1900  # Discord hard-rejects > 2,000 chars; keep a margin
+SEEN_RETENTION = 30 * 86400  # keep deduplication state for about a month
+
+
+def file_hash(path):
+    """Return the SHA-256 of a note's contents."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _prune_seen(entries, now):
+    """Keep valid seen entries from the retention window."""
+    cutoff = now - SEEN_RETENTION
+    kept = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        digest = entry.get("hash")
+        if not isinstance(digest, str):
+            continue
+        try:
+            seen_at = float(entry["seen_at"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if seen_at < cutoff:
+            continue
+        kept.append({"hash": digest, "path": entry.get("path", ""),
+                     "seen_at": seen_at})
+    return kept
 
 
 def read_marker(now):
+    """Read JSON marker state, accepting the old epoch-only format."""
     try:
         with open(MARKER) as f:
-            return float(f.read().strip())
-    except (OSError, ValueError):
-        return now - 86400
+            raw = f.read().strip()
+        try:
+            state = json.loads(raw)
+        except json.JSONDecodeError:
+            state = None
+        if isinstance(state, dict):
+            epoch = float(state.get("epoch", now - 86400))
+            entries = state.get("seen_hashes", [])
+            if not isinstance(entries, list):
+                entries = []
+            return {"epoch": epoch,
+                    "seen_hashes": _prune_seen(entries, now)}
+        # A legacy marker contains only the epoch as a plain number.
+        return {"epoch": float(raw), "seen_hashes": []}
+    except (OSError, ValueError, TypeError):
+        return {"epoch": now - 86400, "seen_hashes": []}
 
 
 def notes_since(marker):
+    """Select notes in the epoch window whose content was not seen before."""
+    if isinstance(marker, dict):
+        epoch = marker.get("epoch", 0)
+        seen = {entry["hash"] for entry in marker.get("seen_hashes", [])
+                if isinstance(entry, dict) and isinstance(entry.get("hash"), str)}
+    else:
+        # Keep the old helper usable by callers with a plain epoch.
+        epoch = marker
+        seen = set()
     out = []
     if not os.path.isdir(IDEAS):
         return out
     for f in sorted(glob.glob(os.path.join(IDEAS, "*.md"))):
         try:
-            if os.path.getmtime(f) > marker:
-                out.append(f)
+            if os.path.getmtime(f) <= epoch:
+                continue
+            digest = file_hash(f)
         except OSError:
             continue
+        if digest not in seen:
+            out.append(f)
     return out
+
+
+def record_seen(marker, notes, now):
+    """Record hashes for notes sent, and prune old seen entries."""
+    by_hash = {entry["hash"]: entry
+               for entry in marker.get("seen_hashes", [])
+               if isinstance(entry, dict) and isinstance(entry.get("hash"), str)}
+    for f in notes:
+        try:
+            digest = file_hash(f)
+        except OSError:
+            continue
+        by_hash[digest] = {"hash": digest, "path": f, "seen_at": now}
+    marker["seen_hashes"] = _prune_seen(list(by_hash.values()), now)
+
+
+def write_marker(marker):
+    os.makedirs(os.path.dirname(MARKER) or ".", exist_ok=True)
+    with open(MARKER, "w") as f:
+        json.dump(marker, f, sort_keys=True)
 
 
 def audits_since(marker):
@@ -190,9 +272,10 @@ def main():
     dry = "--dry-run" in sys.argv[1:]
     now = time.time()
     marker = read_marker(now)
+    epoch = marker["epoch"]
     notes = notes_since(marker)
-    audits = audits_since(marker)
-    done, failed = think_results_since(marker)
+    audits = audits_since(epoch)
+    done, failed = think_results_since(epoch)
     if not notes and not audits and not done and not failed:
         print("think-digest: nothing new; no message", flush=True)
         return 0
@@ -208,9 +291,9 @@ def main():
         print(f"think-digest: notify failed: {r.stderr.strip()}", file=sys.stderr,
               flush=True)
         return 1
-    os.makedirs(os.path.dirname(MARKER), exist_ok=True)
-    with open(MARKER, "w") as f:
-        f.write(str(now))
+    marker["epoch"] = now
+    record_seen(marker, notes, now)
+    write_marker(marker)
     print(f"think-digest: sent ({len(notes)} notes, {len(audits)} audits, "
           f"{done} done, {failed} failed)",
           flush=True)

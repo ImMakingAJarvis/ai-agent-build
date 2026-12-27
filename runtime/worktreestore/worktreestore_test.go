@@ -519,3 +519,37 @@ func TestHooksPathActiveInWorktree(t *testing.T) {
 		t.Fatalf("commit with a passing hook: %v", err)
 	}
 }
+
+// TestReleaseUnregisteredDirectory covers the 2026-12-20 sweep failure:
+// directories under TreesRoot that exist but were never registered as
+// worktrees (stray leftovers) must surface ErrNotWorktree — not an opaque
+// "git worktree remove exit 128" — and must not be deleted.
+func TestReleaseUnregisteredDirectory(t *testing.T) {
+	origin := newOrigin(t)
+	s, _ := newStore(t)
+	ctx := context.Background()
+	if err := s.Ensure(ctx, "demo", origin); err != nil {
+		t.Fatal(err)
+	}
+	stray := filepath.Join(s.TreesDir("demo"), "stray-dir")
+	if err := os.MkdirAll(filepath.Join(stray, "inner"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stray, "inner", "notes.txt"), []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := s.Release(ctx, "demo", "stray-dir")
+	if !errors.Is(err, ErrNotWorktree) {
+		t.Fatalf("release of an unregistered dir: got %v, want ErrNotWorktree", err)
+	}
+	if _, err := os.Stat(filepath.Join(stray, "inner", "notes.txt")); err != nil {
+		t.Fatalf("unregistered dir was deleted: %v", err)
+	}
+	// --force still removes it knowingly.
+	if err := s.ReleaseForce(ctx, "demo", "stray-dir"); err != nil {
+		t.Fatalf("release force: %v", err)
+	}
+	if _, err := os.Stat(stray); !os.IsNotExist(err) {
+		t.Fatal("stray dir still exists after force release")
+	}
+}

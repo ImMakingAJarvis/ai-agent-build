@@ -16,7 +16,7 @@ const (
 )
 
 // DefaultEffort is the default reasoning effort for new jobs.
-const DefaultEffort = EffortMedium
+const DefaultEffort = EffortHigh
 
 // Message is the canonical job shape published to and consumed from RabbitMQ.
 type Message struct {

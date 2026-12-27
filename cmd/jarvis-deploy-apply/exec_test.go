@@ -368,6 +368,39 @@ func TestComposeDefaultIsTheTreeFile(t *testing.T) {
 	}
 }
 
+func TestPinnedInstallDoesNotRestart(t *testing.T) {
+	f := &fake{active: "active"}
+	e := newExec(t, f)
+	p := Plan{New: "bbbbbbb2", Pinned: []Pinned{{Spec: "art", Script: "scripts/install_art.sh"}}}
+	res, err := e.Apply(p)
+	if err != nil || len(res.Installed) != 1 || res.Installed[0] != "art" {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if !f.ran("bash scripts/install_art.sh") {
+		t.Fatalf("pinned installer did not run: %v", f.cmds)
+	}
+	if f.ran("restart") || f.ran("up -d") {
+		t.Fatalf("pinned install restarted a service: %v", f.cmds)
+	}
+	if !strings.Contains(f.notes[len(f.notes)-1], "installed pinned art") {
+		t.Fatalf("summary: %v", f.notes)
+	}
+}
+
+func TestPinnedFailureStopsBeforeRestarts(t *testing.T) {
+	f := &fake{active: "active", failOn: "bash scripts/install_art.sh"}
+	e := newExec(t, f)
+	p := Plan{New: "bbbbbbb2", Pinned: []Pinned{{Spec: "art", Script: "scripts/install_art.sh"}},
+		Targets: []Target{{Kind: "host", Name: "svc.service"}}}
+	_, err := e.Apply(p)
+	if err == nil {
+		t.Fatal("want pinned install failure")
+	}
+	if f.ran("systemctl restart") || f.ran("install -m 755") {
+		t.Fatalf("touched restarts after pinned failure: %v", f.cmds)
+	}
+}
+
 func TestSwapIdleFrom(t *testing.T) {
 	for _, c := range []struct {
 		body string

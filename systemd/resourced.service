@@ -61,6 +61,10 @@ Environment=SUNSHINE_STREAM_PORT=48010
 Environment=MAX_WINDOW=2h
 Environment=MAX_BRAIN_WAIT=20m
 Environment=MIN_WINDOW=2m
+# The swap script from the deploy tree (deploy-apply rewrites the path): a
+# merge does not update the copy in /usr/local/bin, and resourced must run the
+# version it was built with (`out --planning`).
+Environment=SWAP_CMD=/home/agent/ai-agent-build/scripts/jarvis-swap
 ExecStart=/usr/local/bin/resourced
 # The window controller opens and closes real swap windows (brain out /
 # brain in): come back after a crash, never park.

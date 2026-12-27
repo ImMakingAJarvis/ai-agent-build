@@ -500,3 +500,90 @@ func listDeadByRK(c *Conn, rk string) int {
 	}
 	return n
 }
+
+// TestListDeadReturnsNewestWindow is a live test and the regression for the
+// Dead Letters dashboard-visibility bug: ListDead used to peek the HEAD of
+// the dead queue, so a freshly dead-lettered message — which lands at the
+// TAIL — was invisible (and its requeue/drop buttons unreachable) once the
+// queue held more than `max` letters. The dashboard calls ListDead(50); with
+// a 74-letter backlog a brand-new cap.echo dead letter never showed up.
+// ListDead now drains toward the tail and returns the newest `max`, so the
+// marked letter below (dead-lettered last) must appear in a dashboard-sized
+// window. The head-only version returns the oldest window and never does.
+//
+// The window is kept small (5) and the fillers push the depth past it even
+// if the production backlog has been drained, so the regression is
+// deterministic regardless of the queue's current state.
+func TestListDeadReturnsNewestWindow(t *testing.T) {
+	c, err := NewConn()
+	if err != nil {
+		t.Skipf("RabbitMQ unavailable: %v", err)
+	}
+	defer c.Close()
+
+	const window = 5
+	flowName := FlowQueueName(fmt.Sprintf("dlx-window-%d", time.Now().UnixNano()))
+	if err := c.EnsureFlowQueue(flowName); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	defer c.deleteQueue(t, flowName)
+
+	// Seed tail fillers so the dead queue depth exceeds `window` even with
+	// an empty backlog, making the head-vs-tail distinction deterministic.
+	for i := 0; i < window+2; i++ {
+		rk := fmt.Sprintf("%s.w%d", flowName, i)
+		if err := publishRaw(c, rk, []byte(fmt.Sprintf("window filler %d", i))); err != nil {
+			t.Fatalf("publish filler %d: %v", i, err)
+		}
+		if err := rejectUndecodable(c, flowName); err != nil {
+			t.Fatalf("reject filler %d: %v", i, err)
+		}
+	}
+	markRK := flowName + ".mark"
+	if err := publishRaw(c, markRK, []byte("window marked")); err != nil {
+		t.Fatalf("publish marked: %v", err)
+	}
+	if err := rejectUndecodable(c, flowName); err != nil {
+		t.Fatalf("reject marked: %v", err)
+	}
+
+	// The marked letter is the newest of ours; poll the dashboard-sized
+	// window (not the deep test peek) until it shows up. A head-only
+	// ListDead would never return it here — it is at the tail.
+	var items []DeadLetter
+	found := false
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		items, err = c.ListDead(window)
+		if err != nil {
+			t.Fatalf("list dead: %v", err)
+		}
+		for _, dl := range items {
+			if dl.RoutingKey == markRK {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if !found {
+		t.Errorf("marked dead letter (rk %s) not in ListDead(%d) — ListDead is still returning the head window and hiding the newest dead letters", markRK, window)
+	}
+
+	// Cleanup: drop every dead letter this test created (unique flow prefix)
+	// so it does not add to the production dead-queue backlog.
+	deep, err := c.ListDead(deadPeekMax)
+	if err != nil {
+		t.Fatalf("deep list for cleanup: %v", err)
+	}
+	for _, dl := range deep {
+		if strings.HasPrefix(dl.RoutingKey, flowName+".") {
+			if err := c.DropDead(dl.ID); err != nil {
+				t.Errorf("drop %s (%s): %v", dl.ID, dl.RoutingKey, err)
+			}
+		}
+	}
+}
