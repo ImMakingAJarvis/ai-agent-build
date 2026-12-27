@@ -576,8 +576,8 @@ services:
   # The cloud reviewers run the claude CLI against the Anthropic API; the
   # local reviewer uses the planner engine instead. All five blocks must stay
   # CPU-only: no nvidia runtime, no deploy.resources.reservations.devices, no
-  # NVIDIA_VISIBLE_DEVICES, no dependency on engine. TestComposeNoGPU in
-  # cmd/review-worker fails the build if any of these blocks gains a GPU.
+  # NVIDIA_VISIBLE_DEVICES, and no compose depends_on on the brain engine.
+  # TestComposeNoGPU in cmd/review-worker fails the build if any block gains a GPU.
   review-sonnet:
     build:
       context: .
