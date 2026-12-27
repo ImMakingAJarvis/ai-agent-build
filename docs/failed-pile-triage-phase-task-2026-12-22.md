@@ -72,8 +72,8 @@ So the only new output of this round is the **per-family decision** below.
 | Finished | 2026-12-16 → 2026-12-21 |
 | Real cause | `budget: tick or token limit reached` at ~90–105K tokens. These are **real loop task cards** ("Complete exactly one task card from an approved plan") for the **HERMES-1 epic** (`epic-HERMES-1--task-3` and `--task-4` workspaces) that ran out of the loop's per-job token budget mid-task. |
 | Cause slug | `budget` |
-| Driver / owner | `loop`; two are `owner: nathan`, four have no owner recorded |
-| Decision | **Requeueable in principle, but not by this agent.** The work is real and recent (within the last week), so `retry with a smaller scope` (the page's budget action) is the right call — but the jobs-MCP paid-driver/ownership rule refuses an `agent` token from requeueing a job it did not create, and four of the six have no recorded creator. The two `owner: nathan` cards can be requeued by Nathan via `job_requeue`; the four owner-less ones need an owner decision first. **Do not requeue from this round.** Flag to Nathan: these 6 HERMES-1 task cards are the only genuinely-recent, genuinely-retryable failures in the phase/task band. |
+| Driver / owner | `loop`; two belong to the owner, four have no owner recorded |
+| Decision | **Requeueable in principle, but not by this agent.** The work is real and recent (within the last week), so `retry with a smaller scope` (the page's budget action) is the right call — but the jobs-MCP paid-driver/ownership rule refuses an `agent` token from requeueing a job it did not create, and four of the six have no recorded creator. The two cards that belong to the owner can be requeued by Nathan via `job_requeue`; the four owner-less ones need an owner decision first. **Do not requeue from this round.** Flag to Nathan: these 6 HERMES-1 task cards are the only genuinely-recent, genuinely-retryable failures in the phase/task band. |
 
 ### 5. `task-*` no error recorded — 3 jobs — **stale-close** (no-error / probe)
 
