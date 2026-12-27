@@ -78,6 +78,7 @@ export wd_ct_dir="$tmp/ct" wd_calls="$tmp/docker.calls"
 export WD_BRAIN_URL="http://127.0.0.1:1" WD_IGPU_URL="http://127.0.0.1:1"
 # Belt and braces: even if a brain/iGPU path is reached, nothing real runs.
 export WD_BRAIN_START_CMD=/bin/false WD_BRAIN_RESTART_CMD=/bin/false
+export WD_JOBS_CMD=/bin/false WD_RESOURCED_URL="http://127.0.0.1:1"
 export WD_IGPU_RESTART_CMD=/bin/false
 export WD_AGENT_LOG="$tmp/agent.log"; : > "$WD_AGENT_LOG"
 

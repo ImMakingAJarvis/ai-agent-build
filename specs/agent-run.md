@@ -468,6 +468,15 @@ the release (or the fallback note if the CLI failed).
 
 ## Failure modes
 
+- **One unstartable job held the whole queue (2026-12-25..27, 34 h).** The
+  driver resolver answers `photo` for a photo job, the full-auto allow-list
+  did not have that word, and the loop retried the same top job every 10
+  minutes. Now `photo` is accepted, and a job that cannot start for
+  `START_STALL_S` (default 600) is put on hold with a `!fixnow` for the cause
+  (at most one per hour; a `!fixnow` itself is never held).
+- The loop's waits are `nap`, not `sleep`: a `!fixnow` in `restart-signal`
+  ends them within a second. One that lands after a job was picked but before
+  its round starts makes the loop pick again.
 - Re-ran finished jobs in a loop (2026-11-29/30): jarvis-loopd's full
   `Store.Recover` reset host rounds to ready mid-round (container PID
   namespace), and finish read the ready as a `!restart`. ELR-135 ran ~65
