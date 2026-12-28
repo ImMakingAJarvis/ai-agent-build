@@ -107,30 +107,91 @@ func TestFinishRefusesOperationalNotes(t *testing.T) {
 	}
 }
 
-func TestFinishRefusesIgnoredLocalFiles(t *testing.T) {
+// The first status entry of an unstaged edit starts with a space; losing it
+// used to turn notes/a.md into otes/a.md and publish the private note.
+func TestFinishRefusesProtectedEdits(t *testing.T) {
+	for _, name := range []string{"notes/a.md", "job-notes.md", "notes/caf\u00e9 plan.md", ".env.local"} {
+		t.Run(name, func(t *testing.T) {
+			s, _, pub := finishTestStore(t)
+			ctx := context.Background()
+			path, err := s.Get(ctx, "demo", "inst1", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(path, name)
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte("seed\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			git(t, path, "add", "-A")
+			git(t, path, "commit", "-q", "-m", "seed")
+			head := git(t, path, "rev-parse", "HEAD")
+			if err := os.WriteFile(file, []byte("private\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Finish(ctx, "demo", "inst1", FinishOptions{}); err == nil || !strings.Contains(err.Error(), "refusing to commit") {
+				t.Fatalf("edit refusal = %v", err)
+			}
+			// Moving it out of the protected path must not hide it either.
+			git(t, path, "checkout", "-q", "--", ".")
+			git(t, path, "mv", name, "public.md")
+			if _, err := s.Finish(ctx, "demo", "inst1", FinishOptions{}); err == nil || !strings.Contains(err.Error(), "refusing to commit") {
+				t.Fatalf("rename refusal = %v", err)
+			}
+			if pub.calls != 0 || git(t, path, "rev-parse", "HEAD") != head {
+				t.Fatal("protected file was committed or published")
+			}
+		})
+	}
+}
+
+func TestFinishIgnoresPythonCaches(t *testing.T) {
 	s, _, pub := finishTestStore(t)
 	ctx := context.Background()
 	path, err := s.Get(ctx, "demo", "inst1", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(path, ".gitignore"), []byte(".env\n"), 0o644); err != nil {
+	cache := filepath.Join(path, "__pycache__")
+	if err := os.MkdirAll(cache, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	git(t, path, "add", ".gitignore")
-	git(t, path, "commit", "-q", "-m", "ignore local files")
-	secret := filepath.Join(path, ".env")
-	if err := os.WriteFile(secret, []byte("SECRET=do-not-commit\n"), 0o600); err != nil {
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(path, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".gitignore", "__pycache__/\n.env\n")
+	write("__pycache__/tracked.pyc", "old")
+	git(t, path, "add", "-A")
+	git(t, path, "add", "-f", "__pycache__/tracked.pyc")
+	git(t, path, "commit", "-q", "-m", "seed")
+	write("__pycache__/tracked.pyc", "rewritten by a test run")
+	write("__pycache__/ignored.pyc", "new")
+	result, err := s.Finish(ctx, "demo", "inst1", FinishOptions{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Finish(ctx, "demo", "inst1", FinishOptions{}); err == nil || !strings.Contains(err.Error(), "ignored/untracked") {
-		t.Fatalf("ignored-file refusal = %v", err)
+	if result.Changed || pub.calls != 1 {
+		t.Fatalf("caches were committed: %+v, publisher calls=%d", result, pub.calls)
 	}
-	if pub.calls != 0 {
-		t.Fatal("publisher called for ignored local file")
+	if local, err := LocalFiles(ctx, path); err != nil || len(local) != 0 {
+		t.Fatalf("LocalFiles = %v, %v; want none", local, err)
 	}
-	if _, err := os.Stat(secret); err != nil {
-		t.Fatalf("ignored local file was removed: %v", err)
+	// Any other ignored file publishes too, and is reported as local data.
+	write(".env", "SECRET=local\n")
+	write("work.txt", "work\n")
+	if _, err := s.Finish(ctx, "demo", "inst1", FinishOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if files := git(t, path, "ls-tree", "-r", "--name-only", "HEAD"); strings.Contains(files, ".env") || !strings.Contains(files, "work.txt") {
+		t.Fatalf("published files: %s", files)
+	}
+	if local, err := LocalFiles(ctx, path); err != nil || len(local) != 1 || local[0] != ".env" {
+		t.Fatalf("LocalFiles = %v, %v; want [.env]", local, err)
 	}
 }
 

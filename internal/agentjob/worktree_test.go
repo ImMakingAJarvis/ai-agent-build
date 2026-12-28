@@ -596,3 +596,37 @@ func TestRunTreeFailureFailsWhenEnabled(t *testing.T) {
 		t.Fatalf("status = %s, want Failed", j.Status)
 	}
 }
+
+// Removing the tree would delete an ignored .env for good: publish, keep it.
+func TestReleaseTreeKeepsTreeWithLocalFiles(t *testing.T) {
+	tree := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", tree).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	for name, body := range map[string]string{".gitignore": ".env\n__pycache__/\n", ".env": "SECRET=x\n"} {
+		if err := os.WriteFile(filepath.Join(tree, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	released := false
+	r := &Runner{
+		MainlineDir: t.TempDir(), TreeSlug: "demo",
+		TreeFinish:  func(string) (string, error) { return "https://example/pull/1", nil },
+		TreeRelease: func(string) error { released = true; return nil },
+	}
+	if pr, err := r.releaseTree("job1", tree); err != nil || pr == "" || released {
+		t.Fatalf("pr=%q err=%v released=%v; want published and kept", pr, err, released)
+	}
+	if err := os.Remove(filepath.Join(tree, ".env")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tree, "__pycache__"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree, "__pycache__", "a.pyc"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.releaseTree("job1", tree); err != nil || !released {
+		t.Fatalf("err=%v released=%v; a cache must not keep the tree", err, released)
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -156,7 +157,13 @@ func main() {
 			Title: *title, Body: *body, NoPR: *noPR,
 		})
 		if err == nil && !*noRelease {
-			err = store.Release(ctx, arg(0), arg(1))
+			var local []string
+			local, err = worktreestore.LocalFiles(ctx, filepath.Join(store.TreesDir(arg(0)), arg(1)))
+			if err == nil && len(local) > 0 {
+				fmt.Fprintf(os.Stderr, "jarvis-worktree: published; tree kept, it has %d ignored local file(s), e.g. %s\n", len(local), local[0])
+			} else if err == nil {
+				err = store.Release(ctx, arg(0), arg(1))
+			}
 		}
 		if err == nil {
 			fmt.Println(result.PRURL)

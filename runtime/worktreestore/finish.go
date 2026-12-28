@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // FinishOptions describes one worker's terminal publication. Branch defaults
@@ -77,8 +78,8 @@ func (GHPRPublisher) Ensure(ctx context.Context, repoDir, head, base, title, bod
 // agent-run publishes and releases in separate steps.
 //
 // Operational notes and obvious secret files are refused rather than committed.
-// Ignored/untracked files are also refused: removing such a tree could delete
-// local data that was never part of the repository.
+// Ignored files are never committed and do not block publication; see
+// LocalFiles for why a caller may keep the tree afterwards.
 func (s *Store) Finish(ctx context.Context, slug, instanceID string, opts FinishOptions) (FinishResult, error) {
 	if err := checkName(slug, "slug"); err != nil {
 		return FinishResult{}, err
@@ -121,22 +122,32 @@ func (s *Store) Finish(ctx context.Context, slug, instanceID string, opts Finish
 		opts.Message += "\n\nCo-Authored-By: Claude Code <noreply@anthropic.com>"
 	}
 
-	statusOut, err := gitRun(ctx, path, "status", "--porcelain=v1", "--untracked-files=all")
+	// A tracked cache a test run rewrote is not work: put it back first.
+	changes, err := changedPaths(ctx, path)
 	if err != nil {
 		return FinishResult{}, err
 	}
-	status := strings.TrimSpace(statusOut)
-	ignoredOut, err := gitRun(ctx, path, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
-	if err != nil {
-		return FinishResult{}, err
-	}
-	if strings.TrimSpace(ignoredOut) != "" {
-		return FinishResult{}, fmt.Errorf("worktreestore: instance %s has ignored/untracked files; refusing to remove local data", instanceID)
-	}
-	if status != "" {
-		if err := checkProtectedChanges(status); err != nil {
+	for _, p := range changes {
+		if !regenerable(p) {
+			continue
+		}
+		if _, err := gitRun(ctx, path, "ls-files", "--error-unmatch", "--", ":(literal)"+p); err != nil {
+			continue // untracked
+		}
+		if _, err := gitRun(ctx, path, "restore", "--staged", "--worktree", "--", ":(literal)"+p); err != nil {
 			return FinishResult{}, err
 		}
+	}
+	if changes, err = changedPaths(ctx, path); err != nil {
+		return FinishResult{}, err
+	}
+	for _, p := range changes {
+		if protectedPath(p) {
+			return FinishResult{}, fmt.Errorf("worktreestore: refusing to commit operational or secret file %q", p)
+		}
+	}
+	changed := len(changes) > 0
+	if changed {
 		if _, err := gitRun(ctx, path, "add", "-A"); err != nil {
 			return FinishResult{}, err
 		}
@@ -154,8 +165,8 @@ func (s *Store) Finish(ctx context.Context, slug, instanceID string, opts Finish
 		return FinishResult{}, err
 	}
 	ahead := strings.TrimSpace(aheadOut)
-	result := FinishResult{Branch: branch, Commit: commit, Changed: status != ""}
-	if status == "" && ahead == "0" {
+	result := FinishResult{Branch: branch, Commit: commit, Changed: changed}
+	if !changed && ahead == "0" {
 		return result, nil // a fresh, unchanged tree needs no empty PR
 	}
 	if _, err := gitRun(ctx, path, "push", "-u", "origin", branch); err != nil {
@@ -188,23 +199,78 @@ func publisherFor(s *Store) PRPublisher {
 	return GHPRPublisher{}
 }
 
-func checkProtectedChanges(status string) error {
-	for _, line := range strings.Split(status, "\n") {
-		if len(line) < 4 {
+// changedPaths lists every path `git status` reports, both sides of a rename
+// included. It reads the NUL-separated format as is: trimming or splitting the
+// line format cuts the first path short (" M notes/x" became "otes/x") and
+// leaves unusual names quoted, and either one slips past protectedPath.
+func changedPaths(ctx context.Context, path string) ([]string, error) {
+	out, err := gitOut(ctx, path, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	fields := strings.Split(out, "\x00")
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		if f == "" {
 			continue
 		}
-		path := strings.TrimSpace(line[3:])
-		for _, p := range strings.Split(path, " -> ") {
-			if protectedPath(p) {
-				return fmt.Errorf("worktreestore: refusing to commit operational or secret file %q", p)
-			}
+		if len(f) < 4 || f[2] != ' ' {
+			return nil, fmt.Errorf("worktreestore: unexpected git status entry %q", f)
+		}
+		paths = append(paths, f[3:])
+		if strings.ContainsAny(f[:2], "RC") && i+1 < len(fields) {
+			i++ // the next field is the old name
+			paths = append(paths, fields[i])
 		}
 	}
-	return nil
+	return paths, nil
+}
+
+// LocalFiles lists the ignored files in a tree that exist nowhere else: not
+// committed, and not a cache that can be rebuilt. They never block publishing,
+// but removing the tree would delete them, so callers keep such a tree.
+func LocalFiles(ctx context.Context, path string) ([]string, error) {
+	out, err := gitOut(ctx, path, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, p := range strings.Split(out, "\x00") {
+		if p != "" && !regenerable(p) {
+			files = append(files, p)
+		}
+	}
+	return files, nil
+}
+
+// gitOut is gitRun for output that is parsed: stdout only, so a git warning is
+// never read as a path.
+func gitOut(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.WaitDelay = 10 * time.Second
+	cmd.Dir = dir
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return string(out), nil
+}
+
+// regenerable reports a Python cache file: every test run rewrites them.
+func regenerable(path string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
+		if part == "__pycache__" || part == ".pytest_cache" {
+			return true
+		}
+	}
+	return strings.HasSuffix(path, ".pyc")
 }
 
 func protectedPath(path string) bool {
-	path = filepath.ToSlash(strings.Trim(strings.TrimSpace(path), "\""))
+	path = filepath.ToSlash(path)
 	if path == "job-notes.md" || strings.HasPrefix(path, "notes/") {
 		return true
 	}

@@ -1,12 +1,15 @@
 package agentjob
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/worktreestore"
 )
 
 // Per-job worktrees (shared mainline J5, docs/shared-mainline-workers.md §4):
@@ -128,9 +131,12 @@ func (r *Runner) treeFinish(jobID string, branches ...string) (string, error) {
 	if len(branches) > 0 && branches[0] != "" {
 		args = append(args, "--branch", branches[0])
 	}
-	out, err := exec.Command(r.worktreeCLI(), args...).CombinedOutput()
+	cmd := exec.Command(r.worktreeCLI(), args...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr // apart from stdout, which is the PR URL
+	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("jarvis-worktree finish %s %s: %w: %s", r.treeSlug(), jobID, err, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("jarvis-worktree finish %s %s: %w: %s", r.treeSlug(), jobID, err, strings.TrimSpace(stderr.String()))
 	}
 	return strings.TrimSpace(string(out)), nil
 }
@@ -170,6 +176,10 @@ func (r *Runner) releaseTree(jobID, treeDir string, branches ...string) (string,
 		if err != nil {
 			return "", err
 		}
+	}
+	if local, err := worktreestore.LocalFiles(context.Background(), treeDir); err == nil && len(local) > 0 {
+		log.Printf("agentjob: %s: worktree kept: %d ignored local file(s), e.g. %s", jobID, len(local), local[0])
+		return pr, nil
 	}
 	if err := r.treeRelease(jobID); err != nil {
 		log.Printf("agentjob: %s: worktree release: %v", jobID, err)
