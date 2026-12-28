@@ -15,6 +15,8 @@ depends_on:
     why: "memory_search tool"
   - to: rabbitmq
     why: "rabbitmq tool (caps, submit, listen, yield)"
+  - to: board-cli
+    why: "plane-board tool plugin (opt-in) reads and updates items through jarvis-board"
   - to: jarvis-jobs
     why: "--job mode reads the job and finishes it"
   - to: postgres
@@ -32,12 +34,14 @@ to the work dir. Selected with `-driver superagent`.
 
 - `superagent "goal" | --prompt-file F | --job <id>`; exit 0 iff done.
 - Tools: shell, read, write, list, memory_search, web_fetch, rabbitmq,
-  step_done, replan, finish.
+  board (opt-in tool plugin), step_done, replan, finish.
 
 ## Configuration
 
 - `SUPERAGENT_MODEL` pins a different engine model (default: the brain).
 - Step/turn/replan/timeout bounds are flags (docs/superagent.md).
+- The opt-in `board` tool uses `board_bin`; empty uses `jarvis-board` on
+  PATH. Its writes go through the CLI's board outbox.
 
 - A `finish` with ok is verified, not trusted: the verifier runs first,
   and with `--job` it runs the job's acceptance commands
@@ -48,7 +52,8 @@ to the work dir. Selected with `-driver superagent`.
 
 ## Data
 
-- Works inside its work dir; no state of its own.
+- Works inside its work dir; no state of its own. The `board` tool stores
+  no state; `jarvis-board` queues its writes in the board outbox.
 
 ## Deploy
 
@@ -61,3 +66,5 @@ to the work dir. Selected with `-driver superagent`.
 ## Failure modes
 
 - None recorded since 2026-11-04.
+- The `board` tool rejects malformed item refs and unknown ops; `describe`
+  is unavailable from a round, and CLI errors are returned to the caller.
