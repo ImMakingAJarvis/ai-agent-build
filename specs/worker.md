@@ -47,14 +47,16 @@ Planning chat on a local engine goes out uncapped and unpinned via
 `planworker.ClientEngine` → `models.Client.ChatPlan` (no `max_tokens` —
 a PLAN.md is longer than a chat reply — and no `id_slot`, the brain being
 Strata; docs/runtime/engine-callers.md). A planner on an
-`openai-compatible` engine (the brain) is **resident**: the handler
-checks the engine serves it and swaps nothing — the load/unload path is
-for llama.cpp/Ollama engines only, and unloading the brain would stop
-every running round (specs/engine.md).
-A planning job whose model has `window: planning` in the registry (DeepSeek
-on the planner engine) is not run here: the worker parks it in the job store
-and the planner container runs it in the next planning window
-(specs/planner.md).
+`openai-compatible` engine (the brain) is **resident** when its registry
+entry has no window restriction: the handler checks the engine serves it
+and swaps nothing — the load/unload path is for llama.cpp/Ollama engines
+only, and unloading the brain would stop every running round
+(specs/engine.md). A planning job whose model has `window: planning` in
+the registry (DeepSeek on the planner engine) is not run here: the worker
+parks it in the job store and the planner container runs it in the next
+planning window (specs/planner.md). `Handler.Run` also refuses such a model
+before dispatch, so a direct handler or `plan-verify` call cannot fall into
+the swap path.
 Decompose defaults to no dependencies (pq-4): a `dependencies` edge is
 added only when a card needs something another card produces (a file, an
 API, a measured number), and a card that benchmarks or measures the brain,

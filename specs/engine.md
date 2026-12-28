@@ -55,10 +55,13 @@ with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
   runs on the planner engine (specs/engine-tandem-planner.md) while this one
   is stopped. The registry entry keeps the `planner` role, so it can be picked
   again on `/settings`.
-  Plan jobs therefore run here **resident**: `internal/planworker`
+  Unrestricted plan jobs therefore run here **resident**: `internal/planworker`
   (`residentEngine`) checks `/v1/models` for the served name and never
   asks this engine to unload or load anything — a plan job can never
-  evict the model every running round and chat depends on.
+  evict the model every running round and chat depends on. A registry entry
+  with `window: planning` is not resident here; the handler and `plan-verify`
+  refuse it before any engine call, leaving it to the planner container's
+  window (specs/planner.md).
 
 ## Configuration
 
