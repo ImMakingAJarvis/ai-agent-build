@@ -71,6 +71,11 @@ mock-up.
   (`PLANWIN_DATA`):
   - `schedule.json` (read): `enabled`, `night_start`, `night_end`,
     `max_window_minutes`, `planner_model`. Missing or broken = defaults.
+  - `queue.json` (read): the review producer's snapshot. `ready` is a PR count
+    or an array of PRs (`reviews` is also accepted), `batch` (or `batch_size`)
+    is the threshold for a reviews-only window, and optional
+    `cooldown_minutes` overrides the 10-minute post-preemption cooldown.
+    Missing, broken, or older than 90 seconds means no ready reviews.
   - `requests/run-now-*.json` (read, deleted when the window opens).
   - `state.json` (written every 20 s): `updated`, `phase` (`idle`,
     `waiting_brain`, `opening`, `starting_engine`, `running`, `closing`),
@@ -86,10 +91,13 @@ mock-up.
 
 Window rules (`internal/planner/window.go`):
 
-- One try per night; a button run does not use it up.
-- It waits up to 30 minutes for a running brain round. At night it also needs
-  10 minutes without a message from the owner. Chat or another window puts it
-  off for 10 minutes.
+- One try per night; a button run does not use it up. A reviews-only window
+  opens at any hour when `ready >= batch`, and never consumes the night try.
+- Reviews are served before plans. A night or button window with reviews also
+  serves them first, then starts plans when the review backlog drains.
+- It waits up to 30 minutes for a running brain round. At night and for review
+  windows it also needs 10 minutes without a message from the owner. Chat or
+  another window puts it off for 10 minutes.
 - A message from the owner, a call, a game, the kill switch or the time limit
   ends the window at once. Every way out stops the plan, closes the window
   and checks the brain.
@@ -139,6 +147,8 @@ End to end: upload a plan on the dashboard, press Run planning now, and watch
   deadline (the window's length + 30 minutes) starts the brain.
 - The engine image is missing: the window is refused with the brain still up,
   and the history says so.
+- The review `queue.json` is missing, broken, or stale: it reports zero ready
+  reviews, so no reviews-only window opens; existing plan windows are unchanged.
 - Once the design is saved, a conversation past two fifths of the context
   drops the files it read and its earlier thinking, to leave room for cards.
   After that, 12 reads in a row are enough: the next card has to come first.

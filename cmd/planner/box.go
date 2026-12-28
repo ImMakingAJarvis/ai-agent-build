@@ -126,6 +126,73 @@ func (b *box) Pending() int {
 	return len(b.waiting()) + len(b.wantedMockups(b.schedule().PlannerModel))
 }
 
+const (
+	reviewQueueStaleAfter = 90 * time.Second
+	defaultReviewCooldown = 10 * time.Minute
+)
+
+// reviewQueueSnapshot is the review producer's queue.json. Ready may be a
+// count or an array of PRs; BatchSize is accepted for older producers.
+type reviewQueueSnapshot struct {
+	Ready           json.RawMessage `json:"ready"`
+	Reviews         json.RawMessage `json:"reviews"`
+	Batch           int             `json:"batch"`
+	BatchSize       int             `json:"batch_size"`
+	CooldownMinutes int             `json:"cooldown_minutes"`
+}
+
+func reviewQueueCount(raw json.RawMessage) int {
+	if len(raw) == 0 || string(raw) == "null" {
+		return 0
+	}
+	var count int
+	if json.Unmarshal(raw, &count) == nil {
+		return count
+	}
+	var prs []json.RawMessage
+	if json.Unmarshal(raw, &prs) == nil {
+		return len(prs)
+	}
+	return 0
+}
+
+func (b *box) reviewQueue() (reviewQueueSnapshot, bool) {
+	path := b.data("queue.json")
+	fi, err := os.Stat(path)
+	if err != nil || time.Since(fi.ModTime()) > reviewQueueStaleAfter {
+		return reviewQueueSnapshot{}, false
+	}
+	var q reviewQueueSnapshot
+	if readJSON(path, &q) != nil {
+		return reviewQueueSnapshot{}, false
+	}
+	return q, true
+}
+
+func (b *box) Reviews() (int, int) {
+	q, ok := b.reviewQueue()
+	if !ok {
+		return 0, 0
+	}
+	ready := reviewQueueCount(q.Ready)
+	if ready == 0 && len(q.Reviews) > 0 {
+		ready = reviewQueueCount(q.Reviews)
+	}
+	batch := q.Batch
+	if batch == 0 {
+		batch = q.BatchSize
+	}
+	return ready, batch
+}
+
+func (b *box) ReviewCooldown() time.Duration {
+	q, ok := b.reviewQueue()
+	if ok && q.CooldownMinutes > 0 {
+		return time.Duration(q.CooldownMinutes) * time.Minute
+	}
+	return defaultReviewCooldown
+}
+
 func (b *box) waiting() []agentjob.Job {
 	jobs, err := planner.Waiting(b.store, b.schedule().PlannerModel, time.Now())
 	if err != nil {

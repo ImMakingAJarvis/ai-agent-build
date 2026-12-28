@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
@@ -35,6 +36,33 @@ func testBox(t *testing.T) (*box, *agentjob.Store) {
 	}
 	return &box{share: share, planning: planning, store: store, history: history,
 		outcome: func() string { return "" }}, store
+}
+
+func TestReviewsReadsQueueSnapshot(t *testing.T) {
+	b, _ := testBox(t)
+	path := b.data("queue.json")
+	if err := os.WriteFile(path, []byte(`{"ready":[1,2,3],"batch":3,"cooldown_minutes":60}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ready, batch := b.Reviews()
+	if ready != 3 || batch != 3 || b.ReviewCooldown() != time.Hour {
+		t.Fatalf("ready %d batch %d cooldown %s", ready, batch, b.ReviewCooldown())
+	}
+	if err := os.WriteFile(path, []byte(`{"ready":4,"batch_size":4}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ready, batch = b.Reviews()
+	if ready != 4 || batch != 4 || b.ReviewCooldown() != 10*time.Minute {
+		t.Fatalf("count form: ready %d batch %d cooldown %s", ready, batch, b.ReviewCooldown())
+	}
+	old := time.Now().Add(-2 * reviewQueueStaleAfter)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	ready, batch = b.Reviews()
+	if ready != 0 || batch != 0 {
+		t.Fatalf("stale queue returned ready %d batch %d", ready, batch)
+	}
 }
 
 func TestPlanRetriesErrorsThenFails(t *testing.T) {
