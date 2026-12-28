@@ -252,6 +252,17 @@ func voiceChatURLFromHost(host string) string {
 	return "https://" + h + voiceHTTPSPort + "/voice/chat"
 }
 
+// terminalPort is where the web-terminal service listens.
+const terminalPort = "7444"
+
+func handleTerminal(w http.ResponseWriter, r *http.Request) {
+	h := r.Host
+	if p, _, err := net.SplitHostPort(h); err == nil {
+		h = p
+	}
+	http.Redirect(w, r, "https://"+net.JoinHostPort(strings.Trim(h, "[]"), terminalPort)+"/", http.StatusFound)
+}
+
 // Server holds the dashboard dependencies.
 type Server struct {
 	addr         string
@@ -722,6 +733,9 @@ func (s *Server) routes() http.Handler {
 	// The Planning tab (planningtab.go): the night planner's schedule, queue
 	// and Run now button. Owner only: it takes the brain down.
 	mux.Handle("GET /planning", s.requireOwner(s.handlePlanningPage))
+	// The web terminal is its own HTTPS service with its own login
+	// (specs/web-terminal.md); this only sends the browser there.
+	mux.Handle("GET /terminal", s.requireOwner(handleTerminal))
 	// The plan page shows what the night planner wrote for one plan.
 	mux.Handle("GET /planning/plans/{id}", s.requireOwner(s.handlePlanningPlanPage))
 	mux.Handle("GET /planning/plans/{id}/mockups/{page}", s.requireOwner(s.handlePlanningPlanMockup))

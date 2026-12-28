@@ -1698,6 +1698,30 @@ services:
       - /var/lib/jarvis/engine/strata-api-key:/etc/strata-key/strata-api-key:ro
       - prometheus_data:/prometheus
 
+  # A terminal for a phone (specs/web-terminal.md): every shell is an SSH
+  # login to this box with the password typed on the page. The container
+  # holds no key and no rights; hostkey.pub is the box's PUBLIC host key.
+  web-terminal:
+    build:
+      context: .
+      dockerfile: docker/jarvis-go/Dockerfile
+      args: { BIN: cmd/web-terminal }
+    image: jarvis/web-terminal:local
+    container_name: jarvis-web-terminal
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    ports:
+      - "7444:7444"
+    environment:
+      LISTEN_ADDR: ":7444"
+      SSH_ADDR: host.docker.internal:22
+    volumes:
+      - /home/agent/.config/jarvis/tls:/certs:ro
+      - /etc/ssh/ssh_host_ed25519_key.pub:/hostkey.pub:ro
+
   # Persistent all-time token totals (see docs/services.md): polls the
   # engines' token counters (llamacpp:* / vllm:*), folds restarts into a
   # never-resetting cumulative kept in a host state dir, exposes :9102
