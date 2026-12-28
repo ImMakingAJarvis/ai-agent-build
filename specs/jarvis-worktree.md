@@ -20,8 +20,9 @@ over one working copy. Non-destructive contract: the store is never checked
 out, workers push their branches to origin (never to the store), and release
 deletes just that instance's tree — the branch keeps its commits in the store.
 Plan: `docs/shared-mainline-workers.md` (PR #347). The refresher timer and
-install script are J2; the component wiring (agent-run, loopd, workers) is
-J3–J5 and is deliberately absent here. J6 adds the weekly sweep
+install script are J2; agent-run and the other components wire the store in
+J3–J5. Terminal agent-run rounds use `finish` to commit, push and ensure a PR
+before release. J6 adds the weekly sweep
 (`scripts/jarvis-worktree-prune` on `jarvis-worktree-prune.timer`) that
 releases finished jobs' trees, and a read-only report of the legacy
 pre-store worktrees.
@@ -38,9 +39,20 @@ CLI (`/usr/local/bin/jarvis-worktree`):
   whose `core.hooksPath` is already set to something else stops with
   `ErrHooksPathConflict` — record it on the Plane item, never overwrite.
 - `jarvis-worktree get <slug> <instance-id> [--base REF] [--branch NAME]` —
-  add (or re-attach) the instance tree; prints its path. Default base
-  `origin/main`, default branch `jarvis/<instance-id>`. Exit 0, path on
-  stdout.
+  refresh the mirror's remote-tracking refs, then add (or re-attach) the
+  instance tree; prints its path. Default base `origin/main`, default branch
+  `jarvis/<instance-id>`. If `origin/<branch>` exists, the tree starts from
+  that previous worker branch; a released local branch fast-forwards only
+  when it is an ancestor of the remote ref. Diverged or local-only commits
+  are re-attached, never reset. An explicit non-default `--base` remains
+  authoritative. Exit 0, path on stdout.
+- `jarvis-worktree finish <slug> <instance-id>` with `--no-release`,
+  `--no-pr`, `--pr-base`, `--message`, `--title` and `--body` — commit
+  remaining repository changes, push the current worker branch without
+  `--force`, and find or create its open PR; print the PR URL. The default
+  also releases the tree after successful publication; `--no-release` leaves
+  it for agent-run's separate release step. A clean tree with no commits
+  ahead of `origin/main` creates no empty PR.
 - `jarvis-worktree release <slug> <instance-id> [--force]` — remove the tree
   and prune; lenient when already gone; fails on a dirty tree unless `--force`.
   Exit 3 (`ErrNotWorktree`) when the directory exists but is not a registered
@@ -74,10 +86,12 @@ kanban `~/.local/share/jarvis/workspaces/task-*` — with branch, last
 commit date, uncommitted-change count and size, plus the count of dangling
 registrations on the checkout. Markdown on stdout; deletes nothing.
 
-Go API: `worktreestore.Store{ReposRoot, TreesRoot}` with `Ensure`, `Get`,
-`Release`, `ReleaseForce`, `DeleteBranch` (remove `refs/heads/<branch>`
-from the store after a release; missing branch is a no-op),
-`Prune`; `Get` reuses `runtime/workspace.Manager`
+Go API: `worktreestore.Store{ReposRoot, TreesRoot, Publisher}` with `Ensure`,
+`Get`, `Finish`, `Release`, `ReleaseForce`, `DeleteBranch` (remove
+`refs/heads/<branch>` from the store after a release; missing branch is a
+no-op), `Prune`; `Publisher` is an optional `PRPublisher` test/in-process
+override (nil uses `GHPRPublisher`). `Finish` does not release the tree.
+`Get` reuses `runtime/workspace.Manager`
 (idempotent create, branch-in-use via `workspace.ErrBranchInUse`, dangling
 prune) and `runtime/lock` for the flock.
 
@@ -86,7 +100,10 @@ prune) and `runtime/lock` for the flock.
 - `<repos-root>/config` — slug → origin URL mapping, one `slug url` per line,
   `#` comments and blanks skipped. Consulted by `ensure` when the mirror is
   missing and `--origin` was not given.
-- No environment variables, no ports, no systemd/compose units in J1.
+- `finish` uses `ghapp-token` for the GitHub App token and `gh`; the token is
+  supplied to `gh` through `GH_TOKEN`, with `GH_PROMPT_DISABLED=1`. No token
+  value is stored in the spec or printed.
+- No ports or systemd/compose units in J1.
 - Deploy tree (BOX-11): `/home/agent/deploy/ai-agent-build`, a detached
   checkout of origin/main that `jarvis-repo-refresh` moves after every
   fetch (`git fetch` from the bare mirror, `checkout --detach`; it never
@@ -169,6 +186,16 @@ The legacy report regenerates with `bash scripts/legacy-worktree-report`
   `not-worktree` and exits 0; a human reviews and removes it
   (`release --force` or by hand). Fixed 2026-12-22 after the 2026-12-20
   sweep left the unit in `failed` (errors=5, all exit 128).
+- `finish` refuses `notes/**`, `job-notes.md`, obvious secret filenames
+  (including `.env`, `.env.*`, `.envrc`, keys and tokens): it returns an error
+  and keeps the tree. Python caches (`__pycache__`, `.pytest_cache`, `*.pyc`)
+  are not work: tracked ones are restored, ignored ones go with the tree. Any
+  other ignored file (a local `.env`, a built binary) does not block
+  publishing, but `finish` and agent-run then keep the tree instead of
+  releasing it; `release` and the weekly sweep still remove it.
+- Push/PR failure after a commit returns an error; the local commit and tree
+  remain for retry. `finish` never force-pushes, and refuses a `main` or
+  `master` worker branch.
 - `ErrBranchInUse` on `get` — another instance holds the branch; give the
   instance its own branch (the default `jarvis/<instance-id>` avoids this).
 - `ensure` waits on the flock while another process refreshes the same slug;
