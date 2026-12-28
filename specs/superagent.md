@@ -49,6 +49,9 @@ to the work dir. Selected with `-driver superagent`.
 ## Data
 
 - Works inside its work dir; no state of its own.
+- A job-backed `rabbitmq` `yield` writes `continuation.md` and
+  `continuation.json` under the job's data directory. The Markdown file's
+  `In flight (corr ids)` and `Next steps` sections must be filled.
 
 ## Deploy
 
@@ -60,4 +63,6 @@ to the work dir. Selected with `-driver superagent`.
 
 ## Failure modes
 
-- None recorded since 2026-11-04.
+- `rabbitmq yield` refuses to park the job when either mandatory continuation
+  section is empty (invariant 8); the job stays `running` so the round can
+  retry with `in-flight` and `next-steps`.

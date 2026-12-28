@@ -49,7 +49,7 @@ func Specs() []ToolSpec {
 		{"write_file", `{"path": "...", "content": "..."} — create/overwrite a file in the work dir`},
 		{"list_dir", `{"path": "."} — list a directory`},
 		{"memory_search", `{"query": "...", "k": 5} — search the memory graph of past work`},
-		{"rabbitmq", `{"op":"publish|consume|peek|depth|caps|submit|listen|yield","queue":"flow.x","title":"...","instructions":"...","n":1,"capability":"image.describe","corr":"c1","input":{"path":"..."},"input-ref":"...","out-dir":"...","action":"wake|forward|notify","target":"...","wait-on":"c1","note":"..."} — events + capabilities (docs/event-driven.md): publish/consume/peek/depth on queues; caps lists the capability catalog; submit posts an envelope-v2 request to cap.<capability> (Result lands on the job's flow queue); listen attaches a switchboard listener; yield (job-backed runs) parks the run until its wait-on results arrive`},
+		{"rabbitmq", `{"op":"publish|consume|peek|depth|caps|submit|listen|yield","queue":"flow.x","title":"...","instructions":"...","n":1,"capability":"image.describe","corr":"c1","input":{"path":"..."},"input-ref":"...","out-dir":"...","action":"wake|forward|notify","target":"...","wait-on":"c1","note":"..."} — events + capabilities (docs/event-driven.md): publish/consume/peek/depth on queues; caps lists the capability catalog; submit posts an envelope-v2 request to cap.<capability> (Result lands on the job's flow queue); listen attaches a switchboard listener; yield (job-backed runs) writes continuation.md and parks the run until its wait-on results arrive; it needs wait-on, in-flight and next-steps (an empty In flight or Next steps is refused — invariant 8)`},
 		{"web_fetch", `{"url": "..."} — fetch a URL and return the first part of the body`},
 		{"step_done", `{"note": "..."} — this step is achieved; note how it was verified`},
 		{"replan", `{"reason": "..."} — the plan no longer fits; the planner runs again`},
@@ -624,6 +624,9 @@ func (t *Tools) runMQYield(a Action) (string, error) {
 	if note == "" {
 		return "", fmt.Errorf("rabbitmq yield needs a note: the continuation (what the woken round should do)")
 	}
+	inFlight := argStr(a.Args, "in-flight", "")
+	nextSteps := argStr(a.Args, "next-steps", "")
+	done := argStr(a.Args, "done", "")
 	deadline := 2 * time.Hour // the round's default wait, like a brain yield
 	if raw, ok := argRaw(a.Args, "deadline"); ok {
 		switch v := raw.(type) {
@@ -645,7 +648,37 @@ func (t *Tools) runMQYield(a Action) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("rabbitmq yield: open job store: %v", err)
 	}
+	goal := ""
+	if job, getErr := st.Get(jobID); getErr == nil {
+		goal = job.Title
+	}
 	waitUntil := time.Now().Add(deadline)
+	content := map[string]string{
+		agentjob.SectionGoal:   goal,
+		agentjob.SectionDone:   done,
+		agentjob.SectionFlight: inFlight,
+		agentjob.SectionNext:   nextSteps,
+	}
+	md := agentjob.RenderContinuationMD(jobID, content)
+	inFlightOK, nextOK := agentjob.ContinuationMDFilled(md)
+	if !inFlightOK || !nextOK {
+		return "", fmt.Errorf(`rabbitmq yield refused: continuation.md needs the "In flight (corr ids)" and "Next steps" sections filled — pass in-flight and next-steps with the round's own words (invariant 8)`)
+	}
+	if err := os.WriteFile(st.ContinuationMDPath(jobID), []byte(md), 0o644); err != nil {
+		return "", fmt.Errorf("rabbitmq yield: write continuation.md: %v", err)
+	}
+	if err := st.WriteContinuation(&agentjob.Continuation{
+		JobID:      jobID,
+		Goal:       goal,
+		WaitOn:     corrs,
+		WaitUntil:  waitUntil.Format(time.RFC3339),
+		Note:       note,
+		At:         time.Now().UTC().Format(time.RFC3339),
+		RoundCount: 1,
+		LastDriver: "superagent",
+	}); err != nil {
+		return "", fmt.Errorf("rabbitmq yield: write continuation sidecar: %v", err)
+	}
 	if err := st.Yield(jobID, corrs, waitUntil, note); err != nil {
 		return "", fmt.Errorf("rabbitmq yield: %v", err)
 	}
