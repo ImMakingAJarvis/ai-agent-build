@@ -73,6 +73,20 @@ func Parse(out string) (Verdict, error) {
 	if err := json.Unmarshal([]byte(block), &v); err != nil {
 		return Verdict{}, fmt.Errorf("reviewverdict: block is not valid JSON: %w", err)
 	}
+	return validate(v)
+}
+
+// ParseJSON decodes a standalone verdict JSON object and applies the same
+// validation and comment limits as Parse.
+func ParseJSON(data []byte) (Verdict, error) {
+	var v Verdict
+	if err := json.Unmarshal(data, &v); err != nil {
+		return Verdict{}, fmt.Errorf("reviewverdict: JSON is not valid: %w", err)
+	}
+	return validate(v)
+}
+
+func validate(v Verdict) (Verdict, error) {
 	switch v.Verdict {
 	case Approve, ChangesRequested, Comment:
 	default:
