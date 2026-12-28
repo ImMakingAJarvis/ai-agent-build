@@ -302,16 +302,16 @@ func (a *Agent) runStep(ctx context.Context, goal string, plan Plan, i int, step
 		}
 		switch act.Tool {
 		case "step_done":
-			return outcome{kind: kindStepDone, note: argStr(act.Args, "note", "done")}, turns, nil
+			return outcome{kind: kindStepDone, note: actionArgStr(act.Args, "note", "done")}, turns, nil
 		case "replan":
-			return outcome{kind: kindReplan, note: argStr(act.Args, "reason", "replan")}, turns, nil
+			return outcome{kind: kindReplan, note: actionArgStr(act.Args, "reason", "replan")}, turns, nil
 		case "finish":
 			ok := false
 			var m map[string]any
 			if err := json.Unmarshal(act.Args, &m); err == nil {
 				ok, _ = m["ok"].(bool)
 			}
-			return outcome{kind: kindFinish, note: argStr(act.Args, "summary", ""), ok: ok}, turns, nil
+			return outcome{kind: kindFinish, note: actionArgStr(act.Args, "summary", ""), ok: ok}, turns, nil
 		}
 		obs, err := a.Tools.Run(ctx, act)
 		if err != nil {
@@ -415,17 +415,17 @@ func firstLine(s string) string {
 func shortArg(a Action) string {
 	switch a.Tool {
 	case "shell":
-		return firstLine(argStr(a.Args, "cmd", ""))
+		return firstLine(actionArgStr(a.Args, "cmd", ""))
 	case "read_file", "write_file", "list_dir":
-		return argStr(a.Args, "path", "")
+		return actionArgStr(a.Args, "path", "")
 	case "memory_search":
-		return argStr(a.Args, "query", "")
+		return actionArgStr(a.Args, "query", "")
 	case "web_fetch":
-		return argStr(a.Args, "url", "")
+		return actionArgStr(a.Args, "url", "")
 	case "step_done", "replan":
-		return firstLine(argStr(a.Args, "note", argStr(a.Args, "reason", "")))
+		return firstLine(actionArgStr(a.Args, "note", actionArgStr(a.Args, "reason", "")))
 	case "finish":
-		return firstLine(argStr(a.Args, "summary", ""))
+		return firstLine(actionArgStr(a.Args, "summary", ""))
 	default:
 		return ""
 	}
