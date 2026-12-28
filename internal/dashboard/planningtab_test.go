@@ -190,7 +190,7 @@ func TestPlanningFinishedPlansPage(t *testing.T) {
 		t.Fatalf("page: %d %s", rec.Code, rec.Body)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"Finished plans", `id="finished"`, "finished_error", "/planning/plans/", "Waiting plans"} {
+	for _, want := range []string{"Finished plans", `id="finished"`, "finished_error", "a.href = f.link", "Waiting plans"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page missing %q", want)
 		}
@@ -208,7 +208,7 @@ func TestPlanningWaitingPlansSkipsPlanTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	for id, instructions := range map[string]string{"plan-a-1": planning, "plan-a-1-2": "build the thing"} {
-		if _, err := st.Ingest(agentjob.Spec{ID: id, Title: "Plan: " + id, Instructions: instructions}); err != nil {
+		if _, err := st.Ingest(agentjob.Spec{ID: id, Title: map[bool]string{true: "Plan: A", false: "build A"}[id == "plan-a-1"], Instructions: instructions}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -250,7 +250,7 @@ func TestPlanningFinishedPlans(t *testing.T) {
 	if _, err := st.Ingest(agentjob.Spec{ID: "plan-b-2-t1", Title: "t1", Instructions: "build it"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Ingest(agentjob.Spec{ID: "plan-c-3", Title: "Plan: C", Instructions: "build the thing"}); err != nil {
+	if _, err := st.Ingest(agentjob.Spec{ID: "plan-c-3", Title: "C: build the thing", Instructions: "build the thing"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.SetStatus("plan-c-3", agentjob.State{Status: agentjob.Done}); err != nil {
@@ -286,5 +286,58 @@ func TestPlanningFinishedPlans(t *testing.T) {
 	body := rec.Body.String()
 	if !strings.Contains(body, "finished") || !strings.Contains(body, "plan-a-1") {
 		t.Errorf("api body missing finished plans: %s", body)
+	}
+}
+
+// Every kind of planning job there has been shows, whatever its status.
+func TestPlanningShowsEveryKindOfPlan(t *testing.T) {
+	s := newTestServer(t)
+	st, err := s.openAgentJobStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range []struct{ id, title, status string }{
+		{"plan-odo-spec-1795481457", "Plan: odo-spec.md", agentjob.Done},
+		{"plan-odo-spec-1795481457-3", "Scaffold the repo", agentjob.Done},
+		{"jobdb-plan-1", "Plan: jobs in PostgreSQL", agentjob.Failed},
+		{"oss-plan-1", "Plan (later): open-source release", "skipped"},
+		{"plane-plan_epic-cc1e1352", "Plane: plan epic HERMES-1 (Hermes)", agentjob.Failed},
+		{"plane-run_task-f6eea5c1", "Plane: run task TST-3", agentjob.Failed},
+		{"pf-2", "Plan flow upgrades: settings page", agentjob.Done},
+		{"later-plan-1", "Plan: not started", "ready"},
+	} {
+		if _, err := st.Ingest(agentjob.Spec{ID: j.id, Title: j.title, Instructions: "text"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetStatus(j.id, agentjob.State{Status: j.status}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finished, err := s.finishedPlans()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]finishedPlan{}
+	for _, p := range finished {
+		got[p.ID] = p
+	}
+	want := map[string]finishedPlan{
+		"plan-odo-spec-1795481457": {Title: "odo-spec.md", Status: "done", Tasks: 1, Link: "/planning/plans/plan-odo-spec-1795481457"},
+		"jobdb-plan-1":             {Title: "jobs in PostgreSQL", Status: "failed", Link: "/jobs/jobdb-plan-1"},
+		"oss-plan-1":               {Title: "open-source release", Status: "skipped", Link: "/jobs/oss-plan-1"},
+		"plane-plan_epic-cc1e1352": {Title: "HERMES-1 (Hermes)", Status: "failed", Link: "/jobs/plane-plan_epic-cc1e1352"},
+	}
+	if len(got) != len(want) {
+		t.Errorf("finished = %+v, want %d rows", finished, len(want))
+	}
+	for id, w := range want {
+		g := got[id]
+		if g.Title != w.Title || g.Status != w.Status || g.Tasks != w.Tasks || g.Link != w.Link {
+			t.Errorf("%s = %+v, want %+v", id, g, w)
+		}
+	}
+	waiting, err := s.waitingPlans()
+	if err != nil || len(waiting) != 1 || waiting[0].ID != "later-plan-1" {
+		t.Errorf("waiting = %+v (%v), want only later-plan-1", waiting, err)
 	}
 }
