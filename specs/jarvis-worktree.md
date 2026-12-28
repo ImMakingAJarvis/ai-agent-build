@@ -55,6 +55,9 @@ CLI (`/usr/local/bin/jarvis-worktree`):
   ahead of `origin/main` creates no empty PR.
 - `jarvis-worktree release <slug> <instance-id> [--force]` — remove the tree
   and prune; lenient when already gone; fails on a dirty tree unless `--force`.
+  Exit 3 (`ErrNotWorktree`) when the directory exists but is not a registered
+  worktree of the mirror — a leftover the caller must not treat as removed;
+  `--force` removes it knowingly.
 - `jarvis-worktree prune <slug> [--older-than DUR]` — remove trees idle
   longer than DUR (default 48h), print removed paths.
 - Global: `--repos-root DIR` (default `/var/lib/jarvis/repos`),
@@ -67,8 +70,12 @@ the instance-id matches a job in `~/.local/share/jarvis/jobs/<id>/state.json`,
 that job's status is `done` or `failed`, the tree (and its git admin dir)
 is idle longer than `OLDER_THAN_H` (default 48h), and the tree is clean.
 Everything else is kept, one log line per decision to the journal, plus a
-`sweep done: released=… kept=… no-job-state=… dirty-kept=… errors=…`
-summary. Env overrides: `REPOS_ROOT`, `TREES_ROOT`, `JOBS_DIR`,
+`sweep done: released=… kept=… no-job-state=… dirty-kept=… not-worktree=…
+errors=…` summary. A directory that exists but is not a registered git
+worktree (release exit 3) is kept as `not-worktree` for manual review — it
+does **not** count toward `errors` and the sweep still exits 0 (five such
+leftovers on 2026-12-20 had left the unit in `failed` for days). Env
+overrides: `REPOS_ROOT`, `TREES_ROOT`, `JOBS_DIR`,
 `OLDER_THAN_H`, `DRY=1` (name what would go, delete nothing). Sandboxed
 test: `bash scripts/test_worktree_prune.sh` (builds a throwaway store
 under mktemp; never touches /var/lib/jarvis).
@@ -171,10 +178,21 @@ The legacy report regenerates with `bash scripts/legacy-worktree-report`
 - Dirty tree on `release` — git refuses; the error surfaces and the tree
   stays. Use `--force` knowingly (uncommitted work is lost; the branch and
   its commits survive).
+- Unregistered directory on `release` (exists, never registered as a
+  worktree — stray clone, pruned registration whose dir was recreated) —
+  `git worktree remove` fails exit 128 ("is not a working tree"); the store
+  now returns `ErrNotWorktree` (CLI exit 3) instead of that opaque failure
+  and never deletes the directory automatically. The weekly sweep counts it
+  `not-worktree` and exits 0; a human reviews and removes it
+  (`release --force` or by hand). Fixed 2026-12-22 after the 2026-12-20
+  sweep left the unit in `failed` (errors=5, all exit 128).
 - `finish` refuses `notes/**`, `job-notes.md`, obvious secret filenames
-  (including `.env`, `.env.*`, `.envrc`, keys and tokens), and any
-  ignored/untracked local files. It returns an error and keeps the tree; it
-  never deletes local data or commits operational notes/secrets.
+  (including `.env`, `.env.*`, `.envrc`, keys and tokens): it returns an error
+  and keeps the tree. Python caches (`__pycache__`, `.pytest_cache`, `*.pyc`)
+  are not work: tracked ones are restored, ignored ones go with the tree. Any
+  other ignored file (a local `.env`, a built binary) does not block
+  publishing, but `finish` and agent-run then keep the tree instead of
+  releasing it; `release` and the weekly sweep still remove it.
 - Push/PR failure after a commit returns an error; the local commit and tree
   remain for retry. `finish` never force-pushes, and refuses a `main` or
   `master` worker branch.

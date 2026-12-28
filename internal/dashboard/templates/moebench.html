@@ -263,6 +263,37 @@ table.dtable { width: 100%; border-collapse: collapse; font-size: .82rem; }
 {{range .Glm.Points}}{{template "moe-point" .}}{{end}}
 </section>
 
+<section class="section" id="mistral">
+<h2 class="section-title">{{ .Mistral.Name }}</h2>
+<div class="model-meta">{{ .Mistral.Meta }}</div>
+<div class="callout">
+<div class="callout-title">{{ .Mistral.Status.Title }}</div>
+<p class="callout-body">{{ .Mistral.Status.Body }}</p>
+</div>
+<h3 class="h3">Which quant fits, and what it costs</h3>
+<div class="table-wrap">
+<table class="dtable">
+<thead><tr><th>Quant / pack</th><th class="num">Size</th><th>Fits 24 GB</th><th>Detail</th></tr></thead>
+<tbody>
+{{range .Mistral.Quants}}
+<tr>
+<td>{{ .Name }}</td>
+<td class="num">{{ .Size }}</td>
+<td><span class="chip {{ .State }}">{{ .Fits }}</span></td>
+<td>{{ .Detail }}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+<div class="footnote">{{ .Mistral.Verdict }}</div>
+</div>
+<h3 class="h3">Speed</h3>
+{{template "moe-table" .Mistral.Speedup}}
+<h3 class="h3">Against the brain</h3>
+{{template "moe-table" .Mistral.Against}}
+<h3 class="h3">Quality</h3>
+{{template "moe-table" .Mistral.Quality}}
+</section>
 <script>
 // Instants arrive in UTC; show them in the viewer's timezone. At the end of
 // the body so every section's <time data-at> is parsed before the sweep runs.

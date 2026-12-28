@@ -254,7 +254,7 @@ func fixNowConfirm(id string) string {
 	return fmt.Sprintf("!fixnow: queued %s at the top of the fix band and interrupted the current round. The interrupted job's work is saved and it picks back up right after this fix runs.", id)
 }
 
-func enqueueFromChat(in chat.Incoming, class, title, instructions string, priority int) (id string, err error) {
+func enqueueFromChat(in chat.Incoming, class, title, instructions string, priority int, tags ...string) (id string, err error) {
 	if title == "" {
 		return "", fmt.Errorf("empty title")
 	}
@@ -281,6 +281,7 @@ func enqueueFromChat(in chat.Incoming, class, title, instructions string, priori
 		Source:           "discord",
 		DiscordChannelID: in.ChannelID,
 		DiscordMessageID: in.MessageID,
+		Tags:             tags,
 	})
 	return id, err
 }

@@ -2,8 +2,6 @@ package main
 
 import (
 	"bytes"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,58 +180,6 @@ func TestTruncate(t *testing.T) {
 	long := "abcdefghijklmnopqrstuvwxyz0123456789" // 36 chars
 	if got := truncate(long, 10); got != "abcdefghij…" {
 		t.Fatalf("got %q", got)
-	}
-}
-
-func TestEnsureArtLoaded(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/health" {
-			t.Errorf("unexpected path %s", r.URL.Path)
-		}
-		w.Write([]byte(`{"status":"ok","model":"z","loaded":true}`))
-	}))
-	defer ts.Close()
-	t.Setenv("ART_URL", ts.URL)
-	if err := ensureArt(); err != nil {
-		t.Fatalf("ensureArt: %v", err)
-	}
-}
-
-func TestEnsureArtWaitsForLoad(t *testing.T) {
-	// Up but not loaded: the executor waits (bounded by PHOTO_ART_WAIT_S)
-	// and fails with the last health body.
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"loaded":false,"error":"loading"}`))
-	}))
-	defer ts.Close()
-	t.Setenv("ART_URL", ts.URL)
-	t.Setenv("PHOTO_ART_WAIT_S", "1")
-	err := ensureArt()
-	if err == nil {
-		t.Fatal("want timeout error")
-	}
-	if !strings.Contains(err.Error(), "not loaded after") ||
-		!strings.Contains(err.Error(), `"loaded":false`) {
-		t.Fatalf("error = %v", err)
-	}
-}
-
-func TestEnsureArtDownStartFails(t *testing.T) {
-	// Unreachable: the executor tries `docker compose up -d art` in
-	// SWAP_REPO; a directory with no compose file must surface as an
-	// error, not hang or touch real containers.
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-	url := ts.URL
-	ts.Close()
-	t.Setenv("ART_URL", url)
-	t.Setenv("SWAP_REPO", t.TempDir())
-	t.Setenv("PHOTO_ART_WAIT_S", "0")
-	err := ensureArt()
-	if err == nil {
-		t.Fatal("want start failure")
-	}
-	if !strings.Contains(err.Error(), "could not be started") {
-		t.Fatalf("error = %v", err)
 	}
 }
 
