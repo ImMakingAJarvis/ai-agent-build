@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Message is one chat message in the OpenAI shape, tool calls included.
@@ -37,7 +38,14 @@ type Reply struct {
 	Tokens       int // prompt and answer together
 }
 
-// Client is the OpenAI-compatible engine the local reviewer talks to. It has no timeout of its own: the planning window bounds it, at ten tokens a second. Key stays empty in production: the planner engine has no auth.
+const (
+	chatRequestTimeout   = 30 * time.Minute
+	maxChatResponseBytes = 1 << 20
+)
+
+// Client is the OpenAI-compatible engine the local reviewer talks to. Chat
+// bounds each request and successful response; the planning window still bounds
+// the whole review. Key stays empty in production: the planner engine has no auth.
 type Client struct {
 	URL   string
 	Model string
@@ -62,7 +70,7 @@ func (c Client) Chat(ctx context.Context, msgs []Message, tools []any, maxTokens
 	if c.Key != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Key)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := (&http.Client{Timeout: chatRequestTimeout}).Do(req)
 	if err != nil {
 		return Reply{}, err
 	}
@@ -80,7 +88,14 @@ func (c Client) Chat(ctx context.Context, msgs []Message, tools []any, maxTokens
 			TotalTokens int `json:"total_tokens"`
 		} `json:"usage"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	rawResponse, err := io.ReadAll(io.LimitReader(resp.Body, maxChatResponseBytes+1))
+	if err != nil {
+		return Reply{}, fmt.Errorf("%s: read reply: %w", c.Model, err)
+	}
+	if len(rawResponse) > maxChatResponseBytes {
+		return Reply{}, fmt.Errorf("%s: reply exceeds %d bytes", c.Model, maxChatResponseBytes)
+	}
+	if err := json.Unmarshal(rawResponse, &out); err != nil {
 		return Reply{}, fmt.Errorf("%s: decode reply: %w", c.Model, err)
 	}
 	if len(out.Choices) == 0 {
