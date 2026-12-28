@@ -159,8 +159,8 @@ func main() {
 		if err == nil && !*noRelease {
 			var local []string
 			local, err = worktreestore.LocalFiles(ctx, filepath.Join(store.TreesDir(arg(0)), arg(1)))
-			if err == nil && len(local) > 0 {
-				fmt.Fprintf(os.Stderr, "jarvis-worktree: published; tree kept, it has %d ignored local file(s), e.g. %s\n", len(local), local[0])
+			if local = append(local, result.Notes...); err == nil && len(local) > 0 {
+				fmt.Fprintf(os.Stderr, "jarvis-worktree: published; tree kept, it has %d uncommitted or ignored local file(s), e.g. %s\n", len(local), local[0])
 			} else if err == nil {
 				err = store.Release(ctx, arg(0), arg(1))
 			}

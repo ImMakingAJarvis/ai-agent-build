@@ -27,6 +27,7 @@ type FinishResult struct {
 	Commit  string
 	PRURL   string
 	Changed bool
+	Notes   []string // left uncommitted in the tree
 }
 
 // PRPublisher finds or creates the open PR for a pushed worker branch.
@@ -77,7 +78,7 @@ func (GHPRPublisher) Ensure(ctx context.Context, repoDir, head, base, title, bod
 // the CLI's finish command releases it after a successful publication, while
 // agent-run publishes and releases in separate steps.
 //
-// Operational notes and obvious secret files are refused rather than committed.
+// Obvious secret files are refused; operational notes are left uncommitted.
 // Ignored files are never committed and do not block publication; see
 // LocalFiles for why a caller may keep the tree afterwards.
 func (s *Store) Finish(ctx context.Context, slug, instanceID string, opts FinishOptions) (FinishResult, error) {
@@ -141,14 +142,29 @@ func (s *Store) Finish(ctx context.Context, slug, instanceID string, opts Finish
 	if changes, err = changedPaths(ctx, path); err != nil {
 		return FinishResult{}, err
 	}
+	changed := false
+	var notes []string
 	for _, p := range changes {
-		if protectedPath(p) {
-			return FinishResult{}, fmt.Errorf("worktreestore: refusing to commit operational or secret file %q", p)
+		switch {
+		case notesPath(p):
+			notes = append(notes, p)
+		case protectedPath(p):
+			return FinishResult{}, fmt.Errorf("worktreestore: refusing to commit secret file %q", p)
+		default:
+			changed = true
 		}
 	}
-	changed := len(changes) > 0
 	if changed {
-		if _, err := gitRun(ctx, path, "add", "-A"); err != nil {
+		// Notes stay uncommitted in the tree (FinishResult.Notes).
+		if len(notes) > 0 {
+			if err := checkNotesMoves(ctx, path); err != nil {
+				return FinishResult{}, err
+			}
+			if _, err := gitRun(ctx, path, "reset", "-q"); err != nil {
+				return FinishResult{}, err
+			}
+		}
+		if _, err := gitRun(ctx, path, "add", "-A", "--", ".", ":(exclude)notes", ":(exclude)job-notes.md"); err != nil {
 			return FinishResult{}, err
 		}
 		if _, err := gitRun(ctx, path, "commit", "-m", opts.Message); err != nil {
@@ -165,7 +181,7 @@ func (s *Store) Finish(ctx context.Context, slug, instanceID string, opts Finish
 		return FinishResult{}, err
 	}
 	ahead := strings.TrimSpace(aheadOut)
-	result := FinishResult{Branch: branch, Commit: commit, Changed: changed}
+	result := FinishResult{Branch: branch, Commit: commit, Changed: changed, Notes: notes}
 	if !changed && ahead == "0" {
 		return result, nil // a fresh, unchanged tree needs no empty PR
 	}
@@ -227,6 +243,33 @@ func changedPaths(ctx context.Context, path string) ([]string, error) {
 	return paths, nil
 }
 
+// checkNotesMoves refuses a note moved out of notes/: under its new name it
+// would be published like any other file.
+func checkNotesMoves(ctx context.Context, path string) error {
+	if _, err := gitRun(ctx, path, "add", "-A"); err != nil {
+		return err
+	}
+	out, err := gitOut(ctx, path, "diff", "--cached", "--name-status", "-M", "-C", "-z", "HEAD")
+	if err != nil {
+		return err
+	}
+	fields := strings.Split(out, "\x00")
+	for i := 0; i+1 < len(fields); {
+		if !strings.HasPrefix(fields[i], "R") && !strings.HasPrefix(fields[i], "C") {
+			i += 2
+			continue
+		}
+		if i+2 >= len(fields) {
+			return fmt.Errorf("worktreestore: unexpected git diff output")
+		}
+		if notesPath(fields[i+1]) && !notesPath(fields[i+2]) {
+			return fmt.Errorf("worktreestore: refusing to commit %q, moved from %q", fields[i+2], fields[i+1])
+		}
+		i += 3
+	}
+	return nil
+}
+
 // LocalFiles lists the ignored files in a tree that exist nowhere else: not
 // committed, and not a cache that can be rebuilt. They never block publishing,
 // but removing the tree would delete them, so callers keep such a tree.
@@ -269,9 +312,15 @@ func regenerable(path string) bool {
 	return strings.HasSuffix(path, ".pyc")
 }
 
+// notesPath reports the operational notes, which never go into a job's PR.
+func notesPath(path string) bool {
+	path = filepath.ToSlash(path)
+	return path == "job-notes.md" || strings.HasPrefix(path, "notes/")
+}
+
 func protectedPath(path string) bool {
 	path = filepath.ToSlash(path)
-	if path == "job-notes.md" || strings.HasPrefix(path, "notes/") {
+	if notesPath(path) {
 		return true
 	}
 	base := strings.ToLower(filepath.Base(path))

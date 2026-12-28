@@ -186,7 +186,9 @@ The legacy report regenerates with `bash scripts/legacy-worktree-report`
   `not-worktree` and exits 0; a human reviews and removes it
   (`release --force` or by hand). Fixed 2026-12-22 after the 2026-12-20
   sweep left the unit in `failed` (errors=5, all exit 128).
-- `finish` refuses `notes/**`, `job-notes.md`, obvious secret filenames
+- `finish` never commits `notes/**` or `job-notes.md`: they stay uncommitted,
+  the rest is published and the tree is kept. A note moved out of `notes/` is
+  refused. `finish` also refuses obvious secret filenames
   (including `.env`, `.env.*`, `.envrc`, keys and tokens): it returns an error
   and keeps the tree. Python caches (`__pycache__`, `.pytest_cache`, `*.pyc`)
   are not work: tracked ones are restored, ignored ones go with the tree. Any

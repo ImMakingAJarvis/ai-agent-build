@@ -396,6 +396,7 @@ policy, like the photo window: the voice service's call session opens it
   notes are union-merged back into the live checkout first, remaining
   repository changes are committed/pushed and an open PR is ensured, then
   the tree is released. `job-notes.md` and `notes/**` are never committed;
+  other notes left in the tree keep it, without failing the job;
   a publication failure marks the round failed and keeps the tree for
   recovery. Waiting/paused/parked/ready jobs keep their tree.
 

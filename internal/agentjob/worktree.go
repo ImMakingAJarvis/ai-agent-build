@@ -191,9 +191,8 @@ func (r *Runner) releaseTree(jobID, treeDir string, branches ...string) (string,
 // ones go back to their committed state, untracked ones (the common case —
 // the day's conversation note, not yet in a notes-only commit) are removed.
 // job-notes.md is saved to the job store before this cleanup too. Other
-// notes/** changes make Finish refuse publication rather than silently lose
-// or commit them; a tree with other uncommitted changes stays dirty and is
-// left for the pruner.
+// notes/** changes stay uncommitted: Finish publishes the rest, and git then
+// refuses to remove the dirty tree, which is left for the pruner.
 func cleanTreeNotes(treeDir string) {
 	rel := []string{
 		"job-notes.md",
