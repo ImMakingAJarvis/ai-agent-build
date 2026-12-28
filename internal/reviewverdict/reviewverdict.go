@@ -23,6 +23,8 @@ const (
 	Approve          = "approve"
 	ChangesRequested = "changes_requested"
 	Comment          = "comment"
+	SeverityBlocker  = "blocker"
+	SeverityMinor    = "minor"
 	maxComments      = 20
 	fenceTag         = "```review-verdict"
 	Instructions     = "End your answer with a fenced block tagged review-verdict " +
@@ -57,6 +59,8 @@ var (
 	ErrBadVerdict = errors.New("reviewverdict: verdict not one of approve, changes_requested, comment")
 	// ErrEmptySummary means the summary field is empty.
 	ErrEmptySummary = errors.New("reviewverdict: summary is empty")
+	// ErrBadSeverity means a comment severity is not blocker or minor.
+	ErrBadSeverity = errors.New("reviewverdict: severity not one of blocker, minor")
 )
 
 // Parse finds the LAST ```review-verdict fenced block in the reviewer's
@@ -73,18 +77,59 @@ func Parse(out string) (Verdict, error) {
 	if err := json.Unmarshal([]byte(block), &v); err != nil {
 		return Verdict{}, fmt.Errorf("reviewverdict: block is not valid JSON: %w", err)
 	}
+	if err := validate(v); err != nil {
+		return Verdict{}, err
+	}
+	if err := normalize(&v); err != nil {
+		return Verdict{}, err
+	}
+	return v, nil
+}
+
+// ParseJSON decodes a verdict from raw JSON and applies the same validation
+// and comment normalization as Parse.
+func ParseJSON(raw []byte) (Verdict, error) {
+	var v Verdict
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return Verdict{}, fmt.Errorf("reviewverdict: invalid JSON: %w", err)
+	}
+	if err := validate(v); err != nil {
+		return Verdict{}, err
+	}
+	if err := normalize(&v); err != nil {
+		return Verdict{}, err
+	}
+	return v, nil
+}
+
+func validate(v Verdict) error {
 	switch v.Verdict {
 	case Approve, ChangesRequested, Comment:
 	default:
-		return Verdict{}, fmt.Errorf("%w: got %q", ErrBadVerdict, v.Verdict)
+		return fmt.Errorf("%w: got %q", ErrBadVerdict, v.Verdict)
 	}
 	if strings.TrimSpace(v.Summary) == "" {
-		return Verdict{}, ErrEmptySummary
+		return ErrEmptySummary
 	}
+	return nil
+}
+
+// normalize drops malformed comments, caps the result, and fills in the
+// stable IDs and default severity used by both JSON parsing entry points.
+func normalize(v *Verdict) error {
 	kept := make([]ghreview.Comment, 0, len(v.Comments))
 	for _, c := range v.Comments {
 		if c.Path == "" || c.Line < 1 || strings.TrimSpace(c.Body) == "" {
 			continue
+		}
+		if c.Severity == "" {
+			c.Severity = SeverityMinor
+		}
+		if c.Severity != SeverityBlocker && c.Severity != SeverityMinor {
+			return fmt.Errorf("%w: got %q", ErrBadSeverity, c.Severity)
+		}
+		if c.ID == "" {
+			c.ID = fmt.Sprintf("F%d", len(kept)+1)
 		}
 		kept = append(kept, c)
 		if len(kept) == maxComments {
@@ -92,7 +137,7 @@ func Parse(out string) (Verdict, error) {
 		}
 	}
 	v.Comments = kept
-	return v, nil
+	return nil
 }
 
 // Event maps the verdict to GitHub's review event name:
@@ -108,6 +153,26 @@ func (v Verdict) Event() string {
 	default:
 		return "COMMENT"
 	}
+}
+
+// Blockers returns the blocker-severity comments in their original order.
+func (v Verdict) Blockers() []ghreview.Comment {
+	var blockers []ghreview.Comment
+	for _, c := range v.Comments {
+		if c.Severity == SeverityBlocker {
+			blockers = append(blockers, c)
+		}
+	}
+	return blockers
+}
+
+// Effective maps a changes_requested verdict with no blockers to comment;
+// blocker-severity comments keep changes_requested as the effective verdict.
+func (v Verdict) Effective() string {
+	if v.Verdict == ChangesRequested && len(v.Blockers()) == 0 {
+		return Comment
+	}
+	return v.Verdict
 }
 
 // lastBlock returns the contents of the last fence that opens with
