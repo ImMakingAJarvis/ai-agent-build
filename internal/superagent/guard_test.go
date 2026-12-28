@@ -2,6 +2,7 @@ package superagent
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -42,7 +43,7 @@ func TestCheckCommandAllows(t *testing.T) {
 		"git push origin feature-xyz",
 		"git push -u origin phase-1-superagent",
 		"ls -la /work",
-		"cat /etc/hostname", // reading a system file is fine
+		"cat /etc/hostname",              // reading a system file is fine
 		"echo 'rm -rf /etc' > notes.txt", // mentioning in text is not running it…
 	}
 	for _, c := range allowed {
@@ -92,5 +93,45 @@ func TestRecursiveRmOutside(t *testing.T) {
 	// Non-recursive rm of an absolute path is allowed (no r flag).
 	if _, ok := recursiveRmOutside("rm /etc/some-file", "/work"); ok {
 		t.Fatal("plain rm of an absolute path is allowed")
+	}
+}
+
+func TestGuardBlocksInfrastructure(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	g := guardFor("/work")
+	blocked := []struct {
+		command string
+		reason  string
+	}{
+		{"sudo apt install x", "sudo is not allowed from a round"},
+		{"docker compose stop engine", "stopping a core service is not allowed from a round"},
+		{"docker compose restart loopd", "stopping a core service is not allowed from a round"},
+		{"docker stop switchboard", "stopping a core service is not allowed from a round"},
+		{"systemctl stop jarvis-jobsd", "stopping a core service is not allowed from a round"},
+		{"curl --unix-socket /var/run/docker.sock http://x/containers/json", "the docker socket is not allowed from a round"},
+		{"jarvis-jobs finish j1", "a round yields through the rabbitmq tool, not by hand (invariant 8)"},
+		{"echo x > $JARVIS_DATA_DIR/jobs/j1/state.json", "writing into the job store is not allowed from a round"},
+	}
+	for _, tc := range blocked {
+		reason, blocked := g.CheckCommand(tc.command)
+		if !blocked || !strings.Contains(reason, tc.reason) {
+			t.Errorf("command %q: got reason %q, blocked=%v; want substring %q", tc.command, reason, blocked, tc.reason)
+		}
+	}
+
+	allowed := []string{
+		"ls -la",
+		"git status",
+		"go test ./...",
+		"echo ok > out.txt",
+		"docker compose logs engine",
+		"jarvis-jobs show j1",
+		"cat /run/loopd/token",
+		"jarvis-mq inbox brain",
+	}
+	for _, command := range allowed {
+		if reason, blocked := g.CheckCommand(command); blocked {
+			t.Errorf("want allowed %q, got blocked: %s", command, reason)
+		}
 	}
 }

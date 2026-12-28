@@ -1,6 +1,7 @@
 package superagent
 
 import (
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -21,11 +22,17 @@ type Guard struct {
 // blockedPatterns are command-level blocks. Order matters only for the
 // message: the first match wins.
 var blockedPatterns = []struct {
-	re    *regexp.Regexp
+	re     *regexp.Regexp
 	reason string
 }{
 	{regexp.MustCompile(`\b(reboot|shutdown|halt|poweroff)\b`), "reboot/shutdown is not allowed"},
 	{regexp.MustCompile(`\bagent-reboot\b`), "reboot is not allowed"},
+	{regexp.MustCompile(`\bsudo\b`), "sudo is not allowed from a round"},
+	{regexp.MustCompile(`docker\s+compose\s+(stop|restart|kill|rm)\b[^|;&]*\b(engine|planner|plugind|loopd|switchboard|wake-queue|jobsd|resourced|rabbitmq|redis|postgres|memory)\b`), "stopping a core service is not allowed from a round"},
+	{regexp.MustCompile(`\bdocker\s+(stop|kill|rm)\b[^|;&]*\b(engine|planner|plugind|loopd|switchboard|wake-queue|jobsd|resourced|rabbitmq|redis|postgres|memory)\b`), "stopping a core service is not allowed from a round"},
+	{regexp.MustCompile(`\bsystemctl\s+(stop|restart|disable|mask|kill)\s+(jarvis-[a-z0-9-]+|loopd|plugind|engine|resourced|switchboard)`), "stopping a core service is not allowed from a round"},
+	{regexp.MustCompile(`/run/docker\.sock|/var/run/docker\.sock`), "the docker socket is not allowed from a round"},
+	{regexp.MustCompile(`\bjarvis-jobs\s+(finish|purge|enqueue|wake|refresh|delete|rm)\b`), "a round yields through the rabbitmq tool, not by hand (invariant 8)"},
 	{regexp.MustCompile(`\bmkfs(\.\w+)?\b`), "filesystem formatting is not allowed"},
 	{regexp.MustCompile(`\b(fdisk|parted|wipefs)\b`), "disk partitioning is not allowed"},
 	{regexp.MustCompile(`\bdd\b[^|;&]*\bof=/dev/`), "writing to a raw device is not allowed"},
@@ -45,6 +52,20 @@ func (g *Guard) CheckCommand(cmd string) (string, bool) {
 		if p.re.MatchString(c) {
 			return p.reason, true
 		}
+	}
+	dir := os.Getenv("JARVIS_DATA_DIR")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			home = "/home/agent"
+		}
+		dir = filepath.Join(home, ".local", "share", "jarvis")
+	}
+	storeWrite := regexp.MustCompile(`(>|>>|tee\s|rm\s|mv\s|cp\s|sed\s+-i|truncate\s|chmod\s)`)
+	if (strings.Contains(c, dir) || strings.Contains(c, "/var/lib/jarvis") ||
+		strings.Contains(c, "$JARVIS_DATA_DIR") || strings.Contains(c, "${JARVIS_DATA_DIR}")) &&
+		storeWrite.MatchString(c) {
+		return "writing into the job store is not allowed from a round", true
 	}
 	// Recursive rm of an absolute path outside the work dir: the classic
 	// "rm -rf /home" accident. Relative paths stay allowed — they resolve
