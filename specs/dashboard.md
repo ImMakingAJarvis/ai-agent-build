@@ -9,9 +9,9 @@ compose: [dashboard]
 units: [jarvis-dashboard.service]
 binaries: [cmd/dashboard, scripts/install_dashboard.sh, scripts/jarvis-infra-restart]
 ports: ["8080 (LAN)"]
-health: http://127.0.0.1:8080/healthz
+health: http://dashboard:8080/healthz  # its own compose name; localhost is banned (see specs/README.md)
 docs: [docs/dashboard.md, docs/jobs-mcp.md, docs/settings-sections.md]
-assumes: [planner.default, planner.default_email, executor.local, executor.local_email]
+assumes: [planner.default, planner.default_email, executor.local, executor.local_email, brain.model]
 depends_on:
   - to: postgres
     why: "job store (dual/db mode)"
@@ -59,7 +59,10 @@ authenticates against, from the browser instead of the CLI), the
 improve-loop approval page
 (`/improvements`), MoE benchmarks (the static doc report plus a live
 "Recent bench.run results" section scanned from the bench-worker
-artifact index, and at the top the section that runs 4090 benchmarks
+artifact index, a Mistral 5 Nano section at `#mistral` — transcribed from
+`docs/benchmarks/mistral-5-nano-24gb-eval.md` and the jarvis-benchrun #9
+numbers, every row labelled vendor or measured-here — and at the top the
+section that runs 4090 benchmarks
 through jarvis-benchrun and shows their results), and the **System map**
 (`/map`), drawn from `specs/` (with a lane of shared facts from
 `config/facts.yaml` and an edge from each spec that `assumes` one). The agent-jobs panel with live
@@ -191,7 +194,14 @@ the next page load; it becomes selectable once `config/models.yaml` has it.
   `plan` (plan child or a recorded wait reason), or `no reason recorded`
   — the park path that left nothing behind, which is the bucket the
   improve round for the parked lifecycle is about. The header breaks the
-  pile down by reason and by age (0–7 / 8–30 / over 30 days).
+  pile down by reason and by age (0–7 / 8–30 / over 30 days). Both this
+  page and `/failed` label a job with **no title of its own** by the job it
+  was spawned from — `side-task of <parent title>`, or the parent's id when
+  that parent is untitled (`jobLabel`, one level deep) — because a
+  spawn_task side-task carries only its brief and every one of them opens
+  with the same "Fix side-task…" line, so a blank title cell told the
+  triager nothing and the brief's first line would have told them the same
+  thing a hundred times.
   Read-only: retiring jobs is a queue-behaviour change, not this page), `/improvements` (the improve-loop
   proposal approval page — phase 2; pile banner with pending count / oldest
   wait / stale count (undecided past 48 h, linked) / last decision, per-card
@@ -276,6 +286,8 @@ the next page load; it becomes selectable once `config/models.yaml` has it.
   is unconsumed; `POST /api/planning/schedule`
   `{"enabled","night_start","night_end","max_hours":1..8}`. Both POSTs need a
   JSON content type (415), so another website cannot send them.
+  - **Finished plans** (templates/planning.html, internal/dashboard/planningtab.go): under Waiting plans, the newest 20 planning jobs whose status is `done` or `failed` — the plan jobs Waiting plans reads (a job id matching the plan id pattern whose instructions parse as a `planworker.Job` with a trigger), newest first by `FinishedAt` (falling back to `CreatedAt`), capped at `planFinishedMax`. Each row shows the plan title (a link to the plan's own page), the finish time in the viewer's timezone, how many task cards it made (the `tasks` count in `tasks.json`, or the plan's `<id>-t<n>` task jobs when that file is missing) and `done`/`failed` with the error text. The rows ride in `GET /api/planning` as `finished`, plus `finished_error` when the job store cannot be read, so the page's 10 s poll redraws them.
+  - **Plan page (`/planning/plans/{job id}`, owner only)** (templates/planningplan.html, internal/dashboard/planningplan.go): one finished plan as the night planner wrote it (specs/planner.md) — `plan.md`'s design document rendered as markdown, the task cards from `tasks.json` (title, files, steps, check, and the status of the card's own job `<id>-t<n>`, "not filed" when there is none), and each `plans/<id>/mockup-<page>.html` in an `<iframe sandbox>` next to that page's notes from the `# Page: <page>` block of `plan.md`. An old plan with no `plan.md`, no `tasks.json` or no mock-ups still renders and says what is missing. `GET /planning/plans/{id}/mockups/{page}` serves one mock-up's HTML with `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:` and `X-Content-Type-Options: nosniff`; `{id}` must match the plan id pattern and `{page}` must be a page name (`^[a-z][a-z0-9-]{1,40}$`), anything else is a 404.
 - **Mock-up comparison (on `/benchmarks`, owner only)** (templates/mockups.html,
   internal/dashboard/mockups.go, internal/mockups): one brief, one page each
   from the night planner and the brain, side by side in sandboxed frames.
@@ -428,7 +440,14 @@ the next page load; it becomes selectable once `config/models.yaml` has it.
   `<time data-utc>` and the page's script formats it (the shell re-runs it on
   every `htmx:afterSwap`, so paged-in rows are local too). The table also
   has an Owner column (mu-3): the job's user, `nathan` when the record
-  carries no owner (read-time fallback, same rule as the job store).
+  carries no owner (read-time fallback, same rule as the job store), and a
+  Title column (improve job `jobs-list-title-field`, 2026-12-22): the
+  record's `title` — the one field that says what a job *was*, where the id
+  only says which one ran — clipped to one line with the full text in the
+  cell's `title` attribute and linked to `/jobs/{id}`. `jobs.jsonl` writes
+  a record's title when the round finishes, so a **running** row has none
+  yet, and spawn_task side-tasks never carry one; both fall back to the id
+  (`displayTitle`) so no cell is blank.
 - **`/jobs/{id}` resolves from the whole history file, not a recent
   window** (improve job `jobs-jsonl-spec-drift`, 2026-12-14): the store is
   consulted first, then `jobs.jsonl` for ids with no job directory. That
@@ -572,10 +591,14 @@ the next page load; it becomes selectable once `config/models.yaml` has it.
   `2006-01-02 15:04`, which has no offset for the page to convert from —
   and the queue cards render them with `qTime()`; the Workers panel's
   "since" is a `data-ts` span that `qLocaliseTimes()` rewrites after
-  every `htmx:afterSwap` (its fragment is swapped in every 15 s). Both
-  were raw UTC until 2026-12-21, so on a UTC-8 viewer a job created
-  23:53Z read as "23:53" while it happened at 15:53 local, and near
-  midnight the date was wrong too),
+  every `htmx:afterSwap` (its fragment is swapped in every 15 s). The
+  Plans table's "Uploaded" column (`GET /html/plans-section`, also
+  swapped in every 15 s) uses the same `data-ts` + `title` span, and
+  `GET /api/plans` carries `uploaded_at` as RFC3339 UTC too, so the
+  JSON list and the page agree. All three were raw UTC until
+  2026-12-22, so on a UTC-8 viewer a job created 23:53Z read as "23:53"
+  while it happened at 15:53 local, and near midnight the date was
+  wrong too),
   `/api/cloud-workers` (`GET` returns the pq-1 cloud-lane worker count
   with `min`/`max`/`default`; `POST {"workers": N}` sets it, 1..6,
   400 otherwise; lowering never stops a running round), `/api/jobs*` (records carry
@@ -903,6 +926,22 @@ client sends), so a token minted before the prefix existed keeps working.
   outright). The four panel queries are embedded from
   `internal/jobdb/queries/stats_*.sql`. The pool is opened lazily on the first
   /stats request and cached; a failed open is retried on the next one.
+- **/stats says which source it is reading, and whether that source has
+  anything** (2026-12-22, improve job `stats-page-data-truth`). The Postgres
+  job store is dark on this box — backend mode `files`
+  (`<dataDir>/settings/jobs_backend.json` unset), so nothing ever wrote
+  `jobs`/`job_runs` — and four honest-but-empty tables read as "the queue has
+  done nothing" while the file store held 2642 jobs. So the handler probes
+  `SELECT count(*) FROM jobs, job_runs, max(started_at)` once per request and
+  renders a banner: dark or unreachable → a yellow warning naming the backend
+  mode and the file store's job count; live → a grey line with the run count
+  and the latest run's day. When the database section cannot answer, a second
+  section follows with the same picture counted in Go from the file store
+  (`fileStorePanels` in `internal/dashboard/stats.go`): runs per day bucketed
+  by terminal state, plus runs per model and per driver, over the same 30-day
+  window. It reads the jobs the queue page already caches, so no extra store
+  walk. The database panels stay as they are — they become the page's answer
+  when the store is migrated.
 - **The voice-call card** (Machine panel, 2026-12-14): the three call
   engines are probed every 5 s like the others, and the card names the one
   that answers (`VOICE_MOSHI_URL` → moshi on `:8998` inside the network,
@@ -1027,7 +1066,9 @@ no-JS fallback.
   defaults, pf-1, plus its `users` override map, mu-8, `users.json` — the
   users store the /settings per-user section reads, mu-8, the
   `artifacts/*/index.json` bench.run index the `/benchmarks` live section
-  lists — bounded scan, top-level dirs only, newest 12 — and the
+  lists — bounded scan, top-level dirs plus one level inside
+  `artifacts/cap-bench.run/` (the bench-worker's default OutDir groups
+  requests as `cap-<capability>/<corr>/`), newest 12 — and the
   `benchmarks/runs/*/result.json` finished-run records the page lists —
   one small file per run, newest 60 — with the run's `preflight.log` and
   `run.log` tails),
@@ -1092,6 +1133,11 @@ slot cubes (mv-7):
     # toggle present even when the reader pool cannot connect
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/stats
     curl -s http://111.1.2.27:8080/stats | grep -c 'Runs per model, per day\|Top error first lines'
+    # ...the source banner (2026-12-22): with the job store dark it must
+    # say so and carry the file store's numbers, not four bare empty tables
+    curl -s http://111.1.2.27:8080/stats | grep -o 'class="banner warn"\|File-backed store\|runs per day'
+    # cross-check one day against the file store the banner quotes
+    jarvis-jobs list --json | python3 -c "import json,sys,collections;d=json.load(sys.stdin);c=collections.Counter((j.get('state',{}).get('finished_at') or '')[:10] for j in d);print(sorted(c.items())[-3:])"
     # the Failed jobs page: 200, the store's failed tally, and the Queue
     # page's failed chip links to it
     curl -s http://111.1.2.27:8080/failed | grep -o '[0-9]* failed in the store'
@@ -1276,7 +1322,24 @@ binary on a spare port with the switch on and a fake Discord (the
 `GET /waiting` (linked from the nav) shows how many local worker places
 are in use, then every job that is not moving: working jobs that hold a
 place, loop claims nobody is working, waiting jobs with what they wait
-for, and parked or blocked jobs. `POST /api/waiting/resolve`
+for, and parked or blocked jobs.
+
+Each waiting row's reason (`waitReason`, `internal/dashboard/waiting.go`)
+says four things: the correlation ids it waits for and their job statuses,
+the runtime's own `wait_reason` in words (`operation`, `approval`, `model`,
+`child`, `user`; an unrecognised value passes through), the yielding round's
+note, and **whether the wait ends on its own** — `due back in <d>` while the
+`wait_until` deadline is ahead, `deadline passed <d> ago and it has not been
+woken` once it is behind (the switchboard's timeout pass is overdue or not
+running; the same condition `Store.StalledWaiting` reports to the picker),
+or `no deadline: it will not time out on its own`. That last case is real:
+`Store.Yield` always sets a future deadline (invariant 2) but a loopd park
+carries none, and the switchboard skips deadline-less waits by design —
+`review-bd2eea97` waited nine hours on an operation with no recorded reason
+before this line existed. Durations use the page's own buckets (minutes,
+hours+minutes, days), never a wall time.
+
+`POST /api/waiting/resolve`
 `{action: requeue|park|cancel, jobs: [{id, from}]}` acts on them —
 owner only, JSON body only; a job whose status changed since the page
 loaded is refused (409) and the rest still apply.

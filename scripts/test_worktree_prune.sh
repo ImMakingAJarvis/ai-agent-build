@@ -78,5 +78,31 @@ echo "$out" | grep -q "RELEASED sandbox/job-fresh" && bad "fresh tree was releas
 [ -d "$T/trees/sandbox/job-fresh" ] && ok "fresh tree survived" \
   || bad "fresh tree was deleted"
 
+# --- stray (unregistered) directory: kept, counted not-worktree, exit 0
+#     (2026-12-20: five such dirs made the weekly sweep exit 1 and the unit
+#     sat in failed for days). Needs a freshly built jarvis-worktree: the
+#     exit-3 contract for ErrNotWorktree postdates the installed binary. ---
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+mkdir -p "$T/bin" "$T/jobs/job-stray"
+echo '{"status":"done"}' > "$T/jobs/job-stray/state.json"
+mkdir -p "$T/trees/sandbox/job-stray"
+echo leftover > "$T/trees/sandbox/job-stray/notes.txt"
+find "$T/trees/sandbox/job-stray" -exec touch -d "72 hours ago" {} + 2>/dev/null
+touch -d "72 hours ago" "$T/trees/sandbox/job-stray"
+if (cd "$REPO_ROOT" && go build -o "$T/bin/jarvis-worktree" ./cmd/jarvis-worktree) 2>/dev/null; then
+  out=$(PATH="$T/bin:$PATH" run 0); rc=$?
+  echo "$out" | grep -q "KEEP sandbox/job-stray.*not a registered git worktree" \
+    && ok "stray dir kept with reason" || bad "stray dir not kept: $out"
+  echo "$out" | tail -1 | grep -q "not-worktree=1" \
+    && ok "summary counts not-worktree" || bad "summary missing not-worktree count: $out"
+  echo "$out" | tail -1 | grep -q "errors=0" \
+    && ok "stray dir is not a sweep error" || bad "stray dir counted as error: $out"
+  [ "$rc" -eq 0 ] && ok "sweep exits 0 with only a stray left" || bad "sweep exited $rc"
+  [ -f "$T/trees/sandbox/job-stray/notes.txt" ] && ok "stray dir content survived" \
+    || bad "stray dir was deleted"
+else
+  bad "could not build jarvis-worktree for the stray-dir case"
+fi
+
 echo; echo "pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

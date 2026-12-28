@@ -16,8 +16,9 @@ import (
 // ~/.local/share/jarvis/artifacts, BW_OUT_DIR) holding report.md +
 // index.json; the dashboard container mounts that share dir, so the page
 // can list real worker runs without any new service. This scan is bounded
-// on purpose: top-level directories only, one small JSON each, newest
-// `limit` kept.
+// on purpose: the root's top-level directories plus one level inside
+// cap-bench.run/ (the worker's default grouping dir), one small JSON each,
+// newest `limit` kept.
 
 // benchIndex is the bench-worker index.json subset this page renders. Both
 // bench modes write "scores" but with different shapes: llama-bench writes
@@ -66,28 +67,36 @@ func benchArtifactsDir() string {
 	return filepath.Join(home, ".local", "share", "jarvis", "artifacts")
 }
 
-// loadBenchRuns scans the artifact root's top-level directories for
-// bench.run index.json files and returns the newest `limit`, newest first.
-// Directories without an index, other capabilities, and unparseable JSON
-// are skipped; a missing or unreadable root yields no rows (the section
-// then shows its empty state) — the static report below must still render.
+// benchWorkerGroupDir is the subdirectory of the artifact root the
+// bench-worker files requests without an explicit OutDir into: the
+// capworker default is <OutDirBase>/cap-<capability>/<corr>/
+// (internal/capworker). Requests that name an OutDir land wherever the
+// submitter put them — often a top-level directory of their own — so the
+// scan covers both placements.
+const benchWorkerGroupDir = "cap-bench.run"
+
+// loadBenchRuns scans the artifact root for bench.run index.json files
+// and returns the newest `limit`, newest first. It reads the top-level
+// directories and, one level deeper inside cap-bench.run/ (the worker's
+// default grouping directory) — still bounded: two fixed levels, no tree
+// walk. Directories without an index, other capabilities, and unparseable
+// JSON are skipped; a missing or unreadable root yields no rows (the
+// section then shows its empty state) — the static report below must
+// still render.
 func loadBenchRuns(root string, limit int) []benchRunRow {
 	ents, err := os.ReadDir(root)
 	if err != nil {
 		return nil
 	}
 	var rows []benchRunRow
-	for _, e := range ents {
-		if !e.IsDir() {
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(root, e.Name(), "index.json"))
+	collect := func(dir string) {
+		b, err := os.ReadFile(filepath.Join(dir, "index.json"))
 		if err != nil {
-			continue
+			return
 		}
 		var idx benchIndex
 		if json.Unmarshal(b, &idx) != nil || idx.Capability != "bench.run" {
-			continue
+			return
 		}
 		rows = append(rows, benchRunRow{
 			Created:  idx.Created,
@@ -99,6 +108,25 @@ func loadBenchRuns(root string, limit int) []benchRunRow {
 			Scores:   benchScores(&idx),
 			Worker:   idx.Worker,
 		})
+	}
+	for _, e := range ents {
+		if !e.IsDir() {
+			continue
+		}
+		d := filepath.Join(root, e.Name())
+		collect(d)
+		if e.Name() != benchWorkerGroupDir {
+			continue
+		}
+		subs, err := os.ReadDir(d)
+		if err != nil {
+			continue
+		}
+		for _, s := range subs {
+			if s.IsDir() {
+				collect(filepath.Join(d, s.Name()))
+			}
+		}
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Created.After(rows[j].Created) })
 	if limit > 0 && len(rows) > limit {

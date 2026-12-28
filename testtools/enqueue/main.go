@@ -1,4 +1,7 @@
-// enqueue publishes a test job to the RabbitMQ task queue.
+// enqueue publishes a test job to the RabbitMQ task queue. It lives under
+// testtools/ (not cmd/): it is the manual verification publisher used by
+// the "Verify live" step of specs/worker.md, not a deployed command.
+// Run it with: go run ./testtools/enqueue ...
 //
 // Usage:
 //

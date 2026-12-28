@@ -13,7 +13,9 @@
 #   5. an unreadable driver counts as local — when in doubt, the wait
 #      blocks (same rule as the round guard),
 #   6. a photo-tagged local code executor does NOT block the wait: it is
-#      not a brain round and must not deadlock the window it awaits.
+#      not a brain round and must not deadlock the window it awaits,
+#   7. the count is the number of ids, not the number of lines (the ids
+#      arrive on one line; a line count always said 1).
 # SWAP_WAIT_POLL=1 keeps the polls at one second.
 set -u
 
@@ -113,6 +115,29 @@ echo photo > "$WORK/tags/jobE"
 wait_for_quiet 2; rc=$?
 [[ "$rc" -eq 0 ]] && ok "a photo-tagged code executor does not block the wait" \
   || bad "a photo-tagged code executor blocked the wait (rc=$rc)"
+
+# 7. The count is the number of ids, not the number of lines. The wait
+#    logs "N local round(s) in flight (…)": count_local_rounds returns the
+#    ids space-separated on ONE line, so a line count always said 1 and the
+#    guard's "≥2 rounds" branch was unreachable (live log 2026-12-22:
+#    "1 local round(s) in flight (a b c)" with three rounds up).
+: > "$WORK/running"
+printf 'jobF\njobG\njobH\n' > "$WORK/running"
+echo local > "$WORK/drivers/jobF"; echo local > "$WORK/drivers/jobG"; echo local > "$WORK/drivers/jobH"
+[[ "$(count_ids "$(count_local_rounds)")" -eq 3 ]] \
+  && ok "count_ids counts every id on the one line" \
+  || bad "count_ids said $(count_ids "$(count_local_rounds)") for three local rounds"
+[[ "$(count_ids "")" -eq 0 ]] && ok "count_ids of an empty list is 0" \
+  || bad "count_ids of an empty list said $(count_ids "")"
+# The wait still blocks (decision unchanged) and the deadline message now
+# names the true count.
+: > "$LOG"
+wait_for_quiet 2; rc=$?
+[[ "$rc" -eq 1 ]] && ok "three local rounds still block the wait" \
+  || bad "three local rounds did not block (rc=$rc)"
+grep -q "3 local round(s) still in flight" "$LOG" \
+  && ok "the deadline message reports the real count" \
+  || bad "the deadline message did not report 3: $(grep 'still in flight' "$LOG" | tail -1)"
 
 echo
 echo "wait_for_quiet: $pass passed, $fail failed"

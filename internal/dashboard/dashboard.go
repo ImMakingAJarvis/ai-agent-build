@@ -736,6 +736,9 @@ func (s *Server) routes() http.Handler {
 	// The web terminal is its own HTTPS service with its own login
 	// (specs/web-terminal.md); this only sends the browser there.
 	mux.Handle("GET /terminal", s.requireOwner(handleTerminal))
+	// The plan page shows what the night planner wrote for one plan.
+	mux.Handle("GET /planning/plans/{id}", s.requireOwner(s.handlePlanningPlanPage))
+	mux.Handle("GET /planning/plans/{id}/mockups/{page}", s.requireOwner(s.handlePlanningPlanMockup))
 	mux.Handle("GET /api/planning", s.requireOwner(s.handlePlanningJSON))
 	mux.Handle("POST /api/planning/run-now", s.requireOwner(s.handlePlanningRunNow))
 	mux.Handle("POST /api/planning/schedule", s.requireOwner(s.handlePlanningSchedule))
