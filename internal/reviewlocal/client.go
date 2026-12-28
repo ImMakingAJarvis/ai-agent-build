@@ -1,4 +1,4 @@
-// Package reviewlocal is the offline PR reviewer: an OpenAI-compatible chat client for the planner engine and a fixed, worktree-confined tool set. There is no shell, no HTTP client and no web tool here.
+// Package reviewlocal is the offline PR reviewer: an OpenAI-compatible chat client for the planner engine and a fixed, worktree-confined tool set. There is no shell or web tool here.
 package reviewlocal
 
 import (
@@ -42,6 +42,15 @@ type Client struct {
 	URL   string
 	Model string
 	Key   string
+	// HTTP is nil by default and means http.DefaultClient.
+	HTTP *http.Client
+}
+
+func (c Client) httpClient() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	return http.DefaultClient
 }
 
 func (c Client) Chat(ctx context.Context, msgs []Message, tools []any, maxTokens int) (Reply, error) {
@@ -62,7 +71,7 @@ func (c Client) Chat(ctx context.Context, msgs []Message, tools []any, maxTokens
 	if c.Key != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Key)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return Reply{}, err
 	}
