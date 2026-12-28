@@ -15,6 +15,8 @@ depends_on:
     why: "memory_search tool"
   - to: rabbitmq
     why: "rabbitmq tool (caps, submit, listen, yield)"
+  - to: loopd
+    why: "loopd tool plugin (opt-in) reads state and acts on tasks over HTTP"
   - to: jarvis-jobs
     why: "--job mode reads the job and finishes it"
   - to: postgres
@@ -32,12 +34,14 @@ to the work dir. Selected with `-driver superagent`.
 
 - `superagent "goal" | --prompt-file F | --job <id>`; exit 0 iff done.
 - Tools: shell, read, write, list, memory_search, web_fetch, rabbitmq,
-  step_done, replan, finish.
+  loopd (opt-in tool plugin; docs/plugin-contract.md), step_done, replan, finish.
 
 ## Configuration
 
 - `SUPERAGENT_MODEL` pins a different engine model (default: the brain).
 - Step/turn/replan/timeout bounds are flags (docs/superagent.md).
+- The opt-in `loopd` tool uses `loopd_addr` and `token_file`; authenticated
+  operations read the bearer token from `token_file`, while `health` does not.
 
 - A `finish` with ok is verified, not trusted: the verifier runs first,
   and with `--job` it runs the job's acceptance commands
@@ -48,7 +52,8 @@ to the work dir. Selected with `-driver superagent`.
 
 ## Data
 
-- Works inside its work dir; no state of its own.
+- Works inside its work dir; no state of its own. The `loopd` tool stores
+  no state or token and reads the configured token file per authenticated call.
 
 ## Deploy
 
@@ -61,3 +66,5 @@ to the work dir. Selected with `-driver superagent`.
 ## Failure modes
 
 - None recorded since 2026-11-04.
+- The `loopd` tool rejects drain, model suspension and other unknown ops;
+  a missing or empty token file fails before an authenticated request is made.
