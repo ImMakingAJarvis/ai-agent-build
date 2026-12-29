@@ -100,3 +100,36 @@ func TestOffline(t *testing.T) {
 		t.Fatalf("write_verdict severity = %q, %v", got, err)
 	}
 }
+
+func TestOfflineTestSiblingAndSymlinks(t *testing.T) {
+	root := t.TempDir()
+	tree := filepath.Join(root, "inbox", "tree")
+	if err := os.MkdirAll(tree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(root, "secret")
+	if err := os.WriteFile(secret, []byte("secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(tree, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root, filepath.Join(tree, "dir")); err != nil {
+		t.Fatal(err)
+	}
+	o := Offline{Inbox: filepath.Join(root, "inbox"), Outbox: filepath.Join(root, "outbox"), Changed: []string{"a.go"}}
+
+	if got, err := o.Call("write_file", `{"path":"a_test.go","content":"package a\n"}`); err != nil || got != "wrote a_test.go" {
+		t.Errorf("write_file a_test.go = %q, %v; want it written", got, err)
+	}
+	for _, call := range [][2]string{
+		{"read_file", `{"path":"link"}`},
+		{"read_file", `{"path":"dir/secret"}`},
+		{"list_dir", `{"path":"dir"}`},
+		{"search", `{"pattern":"secret","path":"dir/secret"}`},
+	} {
+		if got, err := o.Call(call[0], call[1]); err == nil || !strings.Contains(err.Error(), "path outside the tree") {
+			t.Errorf("%s %s = %q, %v; want a tree error", call[0], call[1], got, err)
+		}
+	}
+}
