@@ -926,6 +926,38 @@ func TestNamedProbes(t *testing.T) {
 	}
 }
 
+// TestProbeEngineSlotsAuth: Strata's /slots requires the configured Bearer
+// key, while the llama.cpp form remains unauthenticated.
+func TestProbeEngineSlotsAuth(t *testing.T) {
+	const token = "test-engine-key"
+	res := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/slots" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Write([]byte(`[{"id":0,"is_processing":true,"n_ctx":262144,"n_prompt_tokens":77}]`))
+	}))
+	defer res.Close()
+	hc := &http.Client{}
+
+	got, err := probeEngineSlotsAuth(context.Background(), hc, res.URL, token, probeTimeout)
+	if err != nil {
+		t.Fatalf("probeEngineSlotsAuth: %v", err)
+	}
+	if len(got) != 1 || !got[0].IsProcessing || got[0].NContext != 262144 || got[0].NPromptTokens != 77 {
+		t.Errorf("slots = %+v, want the authenticated slot", got)
+	}
+	if _, err := probeEngineSlots(context.Background(), hc, res.URL, probeTimeout); err == nil {
+		t.Error("unauthenticated probeEngineSlots unexpectedly succeeded")
+	} else if !strings.Contains(err.Error(), "status 401") {
+		t.Errorf("unauthenticated probe error = %v, want status 401", err)
+	}
+}
+
 // TestProbeModesReadsFlagStore: the Modes card reads the same Redis keys
 // the Discord !commands and the jarvis-jobs CLI write, so a switch the
 // owner flipped shows up without a second source of truth. A missing key

@@ -152,34 +152,40 @@ func ValidateManifest(m Manifest) error {
 	if m.Timeout < 0 || m.Timeout > MaxTimeout {
 		return fmt.Errorf("plugin %q: timeout %s out of range 0-%s", m.ID, m.Timeout, MaxTimeout)
 	}
+	return ValidateFields(m.ID, m.Settings)
+}
+
+// ValidateFields checks field keys, types, options, roles, bounds and
+// defaults without requiring a manifest or a plugin queue.
+func ValidateFields(id string, fields []Field) error {
 	seen := map[string]bool{}
-	for _, f := range m.Settings {
+	for _, f := range fields {
 		if !keyRe.MatchString(f.Key) {
-			return fmt.Errorf("plugin %q: field key %q must match [a-z0-9_]+", m.ID, f.Key)
+			return fmt.Errorf("plugin %q: field key %q must match [a-z0-9_]+", id, f.Key)
 		}
 		if seen[f.Key] {
-			return fmt.Errorf("plugin %q: duplicate field key %q", m.ID, f.Key)
+			return fmt.Errorf("plugin %q: duplicate field key %q", id, f.Key)
 		}
 		seen[f.Key] = true
 		if !slices.Contains(FieldTypes, f.Type) {
 			return fmt.Errorf("plugin %q: field %q has type %q, want one of %s",
-				m.ID, f.Key, f.Type, strings.Join(FieldTypes, "|"))
+				id, f.Key, f.Type, strings.Join(FieldTypes, "|"))
 		}
 		// Structural rules first, so a missing Options/Role is reported
 		// as such rather than as a default mismatch against nothing.
 		if f.Type == TypeEnum && len(f.Options) == 0 {
-			return fmt.Errorf("plugin %q: enum field %q has no options", m.ID, f.Key)
+			return fmt.Errorf("plugin %q: enum field %q has no options", id, f.Key)
 		}
 		if f.Type == TypeModel && f.Role == "" {
-			return fmt.Errorf("plugin %q: model field %q has no role", m.ID, f.Key)
+			return fmt.Errorf("plugin %q: model field %q has no role", id, f.Key)
 		}
 		if f.Type == TypeInt {
 			// 0 means "no bound" on either side; an explicit pair must be ordered.
 			if f.Min != 0 && f.Max != 0 && f.Min > f.Max {
-				return fmt.Errorf("plugin %q: field %q min %d > max %d", m.ID, f.Key, f.Min, f.Max)
+				return fmt.Errorf("plugin %q: field %q min %d > max %d", id, f.Key, f.Min, f.Max)
 			}
 		}
-		if err := validateFieldDefault(m.ID, f); err != nil {
+		if err := validateFieldDefault(id, f); err != nil {
 			return err
 		}
 	}

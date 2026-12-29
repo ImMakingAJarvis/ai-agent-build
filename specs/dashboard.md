@@ -557,7 +557,11 @@ the next page load; it becomes selectable once `config/models.yaml` has it.
   `/api/local-throughput` + `/html/local-throughput` (card lw-5: the last
   24 h of local rounds — wall time, tokens, decode tok/s from the brain's
   `/metrics`, slot, concurrency — the hourly buckets, and the 1-worker vs
-  2-worker summary row; read-only), `/api/queue*`, `/api/queue/plan` (pq-3,
+  2-worker summary row; read-only). The scrape uses the configured
+  `ENGINE_URL` plus the key loaded from `ENGINE_AUTH_FILE`, not the
+  zero-value host-loopback default, so it works from the dashboard container;
+  an unavailable engine leaves the rounds visible with `engine_ok:false` and
+  an explanatory note. `/api/queue*`, `/api/queue/plan` (pq-3,
   read-only: `running` = every claimed/running job with lane, worker,
   driver and start time, oldest first; `runnable` = `agentjob.Store.
   PlanReady` in picker order, minus needs-brain jobs (the brain hold and
@@ -660,9 +664,11 @@ the next page load; it becomes selectable once `config/models.yaml` has it.
   `errors[]` — never omitempty: `/api/machines` always carries the array
   (empty when every probe answered) so a client can tell "no probe failures"
   from a missing field. **Probe semantics**: every probe — resourced `/state`,
-  the engine's `/slots` (JARVIS_BRAIN_URL fallback ENGINE_URL), the nvidia
-  exporter, the swap-window.json file, the optional loopd warm map (LOOPD_URL
-  + token) — runs in parallel under the 2 s `probeTimeout`; a failure sets
+  the engine's `/slots` (JARVIS_BRAIN_URL fallback ENGINE_URL; the box probe
+  sends the `ENGINE_AUTH_FILE` Bearer key, while remote probes stay
+  unauthenticated), the nvidia exporter, the swap-window.json file, the
+  optional loopd warm map (LOOPD_URL + token) — runs in parallel under the
+  2 s `probeTimeout`; a failure sets
   only its own part to unknown (`State: "?"`, zero tokens, empty slots) and
   appends one line to `errors`; the page is never blanked and never panics.
   **Client polling**: the `/machines` page's template fetches `/api/machines`
@@ -674,7 +680,8 @@ the next page load; it becomes selectable once `config/models.yaml` has it.
   in the dashboard's env today, so the warm probe stays skipped until it is
   configured), `LOOPD_TOKEN_FILE` (default `~/.local/share/jarvis/secrets/
   loopd-token`), `JARVIS_BRAIN_URL` (the brain engine; falls back to
-  `ENGINE_URL`), `JARVIS_NODES_FILE` (default `/home/agent/deploy/ai-agent-build/
+  `ENGINE_URL`), `ENGINE_AUTH_FILE` (the box engine's Bearer key file),
+  `JARVIS_NODES_FILE` (default `/home/agent/deploy/ai-agent-build/
   config/nodes.yaml` — the remote engine URLs that gate the remote `/slots`
   probes; a missing file is not an error), `JARVIS_STATE_DIR` (the swap-window
   file lives here, default `~/.local/state/jarvis`).),

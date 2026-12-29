@@ -8,9 +8,9 @@
 //
 //	review-worker -queue review.sonnet -model sonnet
 //
-// The -queue and -model flags are required. review.local is refused (a
-// container must never load the host's 27B); local reviews run in the existing
-// agent-run loop. Optional flags:
+// The -queue and -model flags are required. review.local is consumed for the
+// local reviewer (the planner engine, inside a planning window); -model local
+// is still refused in favour of the reviewer's full registry id. Optional flags:
 //
 //	-repo <dir>       the git repo the worktrees are created from —
 //	                  default $REVIEW_REPO, else the shared mainline
@@ -74,7 +74,7 @@ func defaultBaseDir() string {
 
 func main() {
 	queueName := flag.String("queue", "", "the review queue to consume (required)")
-	model := flag.String("model", "", "the reviewer: sonnet, opus, or fable (required)")
+	model := flag.String("model", "", "the reviewer: sonnet, opus, fable, or the local reviewer's full registry id (with -queue review.local)")
 	repo := flag.String("repo", defaultRepo(), "the git repo to create worktrees from (default $REVIEW_REPO, else the store mirror)")
 	base := flag.String("base", os.Getenv("REVIEW_WORKTREE_BASE"), "where worktrees are created (default a temp dir)")
 	stateDir := flag.String("state-dir", reviewstate.DefaultDir(), "the reviewstate dir (held check)")
@@ -99,6 +99,9 @@ func main() {
 	w.Git = w.runGit
 	w.Post = w.postReview
 	w.PostPlane = w.postPlaneSummary
+	w.Local = w.runLocalReview
+	w.Window = defaultWindow
+	w.Engine = engineURL()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

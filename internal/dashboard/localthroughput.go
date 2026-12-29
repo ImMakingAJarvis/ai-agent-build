@@ -11,6 +11,7 @@ package dashboard
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/throughput"
@@ -43,7 +44,15 @@ func (s *Server) localThroughput() (throughput.Report, error) {
 	if err != nil {
 		return throughput.Report{}, err
 	}
-	return throughput.Build(st, &throughput.Engine{}, time.Now().UTC(), throughput.DefaultWindow)
+	// Do not use a zero-value Engine here: its default is the host's
+	// loopback brain, which is not reachable from the dashboard container.
+	// Reuse the machine panel's configured endpoint, loaded key and client.
+	eng := &throughput.Engine{
+		URL:  strings.TrimRight(s.engineURL, "/") + "/metrics",
+		Key:  s.engineAuthKey,
+		HTTP: s.httpClient,
+	}
+	return throughput.Build(st, eng, time.Now().UTC(), throughput.DefaultWindow)
 }
 
 // wallText renders a wall time for the throughput panel ("1 h 04 m",
