@@ -367,6 +367,59 @@ func TestProberFromEnvDefaults(t *testing.T) {
 	}
 }
 
+// TestProberFromEnvEngineAuth: production wiring reads the same key file as
+// the Machine panel, without copying its value into configuration or logs.
+func TestProberFromEnvEngineAuth(t *testing.T) {
+	dir := t.TempDir()
+	key := writeTempFile(t, dir, "strata-api-key", "test-engine-key\n")
+	t.Setenv("ENGINE_AUTH_FILE", key)
+	p := proberFromEnv()
+	if p.BrainAuthKey != "test-engine-key" {
+		t.Errorf("BrainAuthKey = %q, want the test key", p.BrainAuthKey)
+	}
+}
+
+// TestGatherMachinesBrainSlotsAuth: the box /slots probe sends the configured
+// key through gatherMachines and renders the engine's context and token count.
+func TestGatherMachinesBrainSlotsAuth(t *testing.T) {
+	const token = "test-engine-key"
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/slots" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Write([]byte(`[{"id":0,"is_processing":true,"n_ctx":262144,"n_prompt_tokens":77}]`))
+	}))
+	defer engine.Close()
+	hub := hubServer(t, `{"devices":[],"leases":[],"queued":[]}`, "", "", "")
+	dir := t.TempDir()
+	runtimeYAML := writeTempFile(t, dir, "runtime.yaml", "slots: [0]\nchat_slot: 1\n")
+	p := Prober{
+		ResourcedURL: hub.URL,
+		BrainURL:     engine.URL,
+		BrainAuthKey: token,
+		NVIDIAURL:    hub.URL,
+		WindowPath:   filepath.Join(dir, "swap-window.json"),
+		RuntimePath:  runtimeYAML,
+		NodesPath:    filepath.Join(dir, "nodes.yaml"),
+	}
+	m, errs := gatherMachines(context.Background(), p)
+	if len(errs) != 0 {
+		t.Fatalf("Errors = %v, want empty", errs)
+	}
+	if len(m.Nodes) != 1 || len(m.Nodes[0].Slots) != 1 {
+		t.Fatalf("Nodes/Slots = %+v, want one box slot", m.Nodes)
+	}
+	got := m.Nodes[0].Slots[0]
+	if got.Ctx != 262144 || got.Tokens != 77 || got.Holder != "busy" {
+		t.Errorf("slot = %+v, want authenticated engine data", got)
+	}
+}
+
 // ---- mv-6: memory bars, the waiting list, the link fallback ---------------
 
 // TestBuildBarsUnaccountedEmitted: the device says it uses 900 MB more than

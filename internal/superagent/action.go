@@ -41,8 +41,8 @@ func ParseAction(reply string) (Action, error) {
 	return a, nil
 }
 
-// argStr returns args[key] as a string, or def when absent.
-func argStr(args json.RawMessage, key, def string) string {
+// actionArgStr returns args[key] as a string, or def when absent.
+func actionArgStr(args json.RawMessage, key, def string) string {
 	var m map[string]any
 	if err := json.Unmarshal(args, &m); err != nil {
 		return def
@@ -64,8 +64,8 @@ func argRaw(args json.RawMessage, key string) (any, bool) {
 	return v, ok
 }
 
-// argInt returns args[key] as an int, or fallback when absent or not numeric.
-func argInt(args json.RawMessage, key string, fallback int) int {
+// actionArgInt returns args[key] as an int, or fallback when absent or not numeric.
+func actionArgInt(args json.RawMessage, key string, fallback int) int {
 	var m map[string]any
 	if err := json.Unmarshal(args, &m); err != nil {
 		return fallback

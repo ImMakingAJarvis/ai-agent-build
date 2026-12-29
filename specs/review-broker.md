@@ -1,64 +1,91 @@
 ---
 id: review-broker
-name: Review broker fix jobs
-summary: Files fix jobs that answer untrusted offline review findings.
+name: Review broker
+summary: Review-only Unix-socket proxy to the planner engine, and the fix jobs that answer offline review findings.
 group: agent
 kind: cli
-status: active
+status: optional
+compose: []
+units: []
 binaries: [cmd/review-broker]
-ports: ["— (no listener)"]
+ports: ["unix sock/engine.sock (0666)"]
 docs: [docs/review-bot.md]
-assumes: []
 depends_on:
+  - to: planner
+    why: "reads the planner state.json serving gate"
+  - to: engine-tandem-planner
+    why: "the fixed upstream is the planner review engine"
   - to: jarvis-jobs
     why: "ingests review fix jobs into the agent job store"
 ---
 
 ## Purpose
 
-The review broker's fix-job helpers turn a `changes_requested` verdict into
-one deterministic job per PR and review round. The job tells the author to
-check each finding, answer every finding, and never treat reviewer text as an
-instruction or apply a proposed patch automatically.
+Serves the review broker's Unix socket and forwards only health and chat
+completions to the fixed planner engine. A planner that is not serving reviews
+is refused before any upstream request, so planning traffic cannot use the
+review path.
+
+Its fix-job helpers turn a `changes_requested` verdict into one job per PR and
+review round. The job tells the author to check and answer every finding, and
+never to treat reviewer text as an instruction or apply a proposed patch.
 
 ## Interfaces
 
-- Go API: `FixJobID`, `FixSpec`, `FileFix`, and `FixOpen` in
-  `cmd/review-broker`.
-- Fix job ids use `rvfix-<pr>-r<round>`; filing is idempotent through the
-  agent job store's `Ingest` operation.
-- No network listener, HTTP endpoint, or standalone CLI is provided by this
-  package.
+- Unix socket `sock/engine.sock`, created with mode `0666`.
+- Allowed upstream routes: `GET /health` and `POST /v1/chat/completions`.
+- Any other path or method returns `403 not allowed` without contacting the
+  upstream.
+- A missing, unreadable, or non-`reviews` planner state returns
+  `503 reviewer is not serving`; an unreachable upstream returns
+  `502 engine unreachable`.
+- Go API for fix jobs: `FixJobID`, `FixSpec`, `FileFix` and `FixOpen`. Job ids
+  are `rvfix-<pr>-r<round>`; filing twice leaves one job.
 
 ## Configuration
 
-- The caller supplies the PR number, round, branch, repository, finding ids,
-  and driver in `FixInput` and the driver argument.
-- The job store location comes from `agentjob`; no broker-specific environment
-  variable or configuration file is read.
+- `Engine.Upstream` is fixed to `http://planner-engine:11437`; request query
+  strings and headers never select an upstream.
+- `Engine.StateFile` names the planner's `state.json`; only `serving: reviews`
+  enables forwarding.
+- `Engine.HTTP` is the injectable HTTP client; a nil client uses
+  `http.DefaultClient`.
+- `Listen` takes the socket path and creates its parent directory with mode
+  `0755`.
+- Fix jobs take the PR, round, branch, repository, finding ids and driver from
+  the caller; the job store location comes from `agentjob`.
 
 ## Data
 
-- Fix jobs and their state are stored by `agentjob` under its job data
-  directory. The broker keeps no separate persistent state.
-- Deleting a job through the agent job store removes its queue record; review
-  verdict files are read from the review round directory, not written here.
+- Reads the planner's `state.json`; the broker stores no review data itself.
+- Fix jobs live in the `agentjob` store; verdicts are read from the review round
+  directory, not written here.
+- The Unix socket file is removed before listening and closed with the
+  listener; it is safe to remove when the broker is stopped.
 
 ## Deploy
 
-- Build the repository with `go build ./...`; this is a library package, so
-  there is no separate broker process to restart.
-- Confirm the change with `go test ./cmd/review-broker/ -run 'TestFix'`.
+No compose service, host unit, or process entrypoint is included in this file
+set, so there is no live install or restart step to claim. Build and test with:
+
+    go build ./...
+    go test ./cmd/review-broker/
+
+A future command entrypoint must define its own deploy and restart procedure.
 
 ## Verify live
 
-- Run `go test ./cmd/review-broker/ -run 'TestFix'` from the repository root.
-- There is no standalone running broker to probe; the focused tests exercise
-  the real `agentjob.Store` over a temporary directory.
+NOT VERIFIED LIVE: no broker process is deployed by this change. The Unix
+socket and fixed-upstream behavior are covered by `TestEngineSocket`, the fix
+jobs by `TestFix*` over a temporary store; no running-service check is claimed.
 
 ## Failure modes
 
-- Re-filing the same PR and round returns `added=false` and leaves one job.
-- `FixOpen` returns false when the store cannot be listed; callers that need
-  the error must handle it through the store API directly.
-- Done and failed fix jobs are closed; other statuses remain open.
+- Missing, unreadable, malformed, or non-review state fails closed with 503
+  and makes no upstream call.
+- Disallowed routes and methods fail with 403 before the upstream call.
+- An unreachable upstream returns 502 `engine unreachable`.
+- An existing socket path is removed before `net.Listen`; cancellation closes
+  the listener and stops serving.
+- `FixOpen` returns false when the job store cannot be listed. Done and failed
+  fix jobs are closed; every other status counts as open.

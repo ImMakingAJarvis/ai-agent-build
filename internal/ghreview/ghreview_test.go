@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +16,45 @@ func newTestClient(t *testing.T, handler http.HandlerFunc) (Client, *httptest.Se
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	return Client{Token: "tok", APIBase: srv.URL, Repo: "owner/repo", HTTP: srv.Client()}, srv
+}
+
+func TestCommentID(t *testing.T) {
+	comment := Comment{Path: "a.go", Line: 3, Body: "x", ID: "F1", Severity: "blocker"}
+	raw, err := json.Marshal(comment)
+	if err != nil {
+		t.Fatalf("marshal comment: %v", err)
+	}
+	if got := string(raw); !strings.Contains(got, `"id":"F1"`) || !strings.Contains(got, `"severity":"blocker"`) {
+		t.Errorf("marshaled comment = %s, want id and severity", got)
+	}
+
+	var old Comment
+	if err := json.Unmarshal([]byte(`{"path":"a.go","line":3,"body":"x"}`), &old); err != nil {
+		t.Fatalf("unmarshal old comment: %v", err)
+	}
+	if old.ID != "" || old.Severity != "" {
+		t.Errorf("old comment ID = %q, Severity = %q, want both empty", old.ID, old.Severity)
+	}
+
+	var gotBody string
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
+		gotBody = string(body)
+		w.Write([]byte(`{"id": 4242}`))
+	})
+	_, err = c.PostReview(context.Background(), 7, "sha", "REQUEST_CHANGES", "body", []Comment{comment})
+	if err != nil {
+		t.Fatalf("PostReview: %v", err)
+	}
+	if !strings.Contains(gotBody, `"path":"a.go"`) {
+		t.Errorf("request body = %s, want path", gotBody)
+	}
+	if strings.Contains(gotBody, "F1") || strings.Contains(gotBody, "blocker") {
+		t.Errorf("request body contains local verdict fields: %s", gotBody)
+	}
 }
 
 func TestPostReviewSendsExpectedBody(t *testing.T) {

@@ -273,6 +273,9 @@ func (a *Agent) call(ctx context.Context, p *Plan, name, args string, used int) 
 		if err := json.Unmarshal([]byte(args), &in); err != nil {
 			return bad(err)
 		}
+		if slices.IndexFunc(p.Cards, func(c Card) bool { return c.ID == in.ID }) < 0 {
+			return "refused: there is no card " + in.ID, nil
+		}
 		for _, c := range p.Cards {
 			for _, d := range c.DependsOn {
 				if d == in.ID {

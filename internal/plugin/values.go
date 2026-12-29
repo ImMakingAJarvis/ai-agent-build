@@ -9,6 +9,11 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
 )
 
+// PluginConfig is the stored on/off switch and values for one plugin.
+// It aliases the settings store so plugin declarations and settings use
+// the same configuration type.
+type PluginConfig = settings.PluginConfig
+
 // Values is one plugin's stored settings, as decoded from
 // settings.json: numbers arrive as float64 and lists as []any. The
 // getters below accept both the JSON shapes and the Go shapes a

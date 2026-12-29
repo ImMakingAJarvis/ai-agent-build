@@ -63,6 +63,3 @@ func FixOpen(store *agentjob.Store, pr int) bool {
 	}
 	return false
 }
-
-// Keep the cmd package buildable until a command entrypoint is supplied.
-func main() {}
