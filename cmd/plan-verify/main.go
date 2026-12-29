@@ -16,6 +16,8 @@
 //
 //  1. registry — the job's planner exists, is enabled and tagged
 //     planner (the roles PR #466 pinned: the brain is executor + planner);
+//     a `window: planning` planner is refused because this harness cannot
+//     open a window without stopping the brain;
 //  2. resident — a local planner runs where it is: the engine's
 //     loaded-model set is identical before and after the run, so the
 //     brain is never swapped out from under live rounds;
@@ -199,7 +201,9 @@ func main() {
 
 // plannerEntry looks the job's planner up the way the handler does, but
 // reports the registry facts as a check of its own (PR #466: the brain
-// model is enabled with the executor + planner roles).
+// model is enabled with the executor + planner roles). It also refuses a
+// planning-window model: this command is a resident-run check, not a window
+// controller, and must never swap or stop the brain.
 func plannerEntry(reg *registry.File, id string) (registry.Model, error) {
 	for i := range reg.Models {
 		m := reg.Models[i]
@@ -208,6 +212,12 @@ func plannerEntry(reg *registry.File, id string) (registry.Model, error) {
 		}
 		if !m.Enabled {
 			return m, fmt.Errorf("model %s is disabled in the registry", id)
+		}
+		// This harness proves a resident run; it cannot open a planning
+		// window without stopping the brain. Refuse window-only planners
+		// instead of trying to run them or swap models.
+		if m.Window == registry.WindowPlanning {
+			return m, fmt.Errorf("model %s requires a planning window; plan-verify refuses it (use the planner container)", id)
 		}
 		hasPlanner, hasExecutor := false, false
 		for _, r := range m.Roles {
