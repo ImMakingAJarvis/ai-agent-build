@@ -115,6 +115,39 @@ func TestValidateManifest(t *testing.T) {
 	}
 }
 
+func TestValidateFields(t *testing.T) {
+	tests := []struct {
+		name    string
+		fields  []Field
+		wantErr string // "" means the fields must validate
+	}{
+		{name: "empty field list", fields: nil},
+		{name: "bad key", fields: []Field{{Key: "Bad-Key", Type: TypeString}}, wantErr: "must match [a-z0-9_]+"},
+		{name: "duplicate key", fields: []Field{
+			{Key: "same", Type: TypeString},
+			{Key: "same", Type: TypeString},
+		}, wantErr: "duplicate field key"},
+		{name: "enum without options", fields: []Field{{Key: "choice", Type: TypeEnum}}, wantErr: "has no options"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateFields("test-plugin", tc.fields)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("ValidateFields(%+v) = %v, want nil", tc.fields, err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("ValidateFields accepted fields it should reject (want error containing %q)", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error %q does not mention %q", err.Error(), tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestValidateValues(t *testing.T) {
 	reg := testRegistry()
 	modelField := Field{Key: "model", Type: TypeModel, Role: "executor"}

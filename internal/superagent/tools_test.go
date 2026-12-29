@@ -337,6 +337,7 @@ func TestMQYieldLive(t *testing.T) {
 	tl := testTools(t, t.TempDir())
 	obs, err := tl.Run(context.Background(), act("rabbitmq", map[string]any{
 		"op": "yield", "wait-on": "c1,c2", "note": "consume the results and finish", "deadline": "30m",
+		"in-flight": "c1,c2: renders in flight", "next-steps": "read both results and finish",
 	}))
 	if err != nil {
 		t.Fatalf("yield: %v", err)
@@ -353,5 +354,62 @@ func TestMQYieldLive(t *testing.T) {
 	}
 	if j.Status != agentjob.Waiting || len(j.WaitOn) != 2 {
 		t.Fatalf("job = %q waitOn=%v, want waiting on 2", j.Status, j.WaitOn)
+	}
+}
+
+func TestYieldContinuation(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("JARVIS_DATA_DIR", dir)
+	st, err := agentjob.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+	if _, err := st.Ingest(agentjob.Spec{ID: "j1", Title: "t", Instructions: "i"}); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	// ClaimAs is DB-only; use the files-mode claim and mark the round running.
+	if _, err := st.Claim("j1", "r1", "test", 0); err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	if err := st.SetStatus("j1", agentjob.State{Status: agentjob.Running}); err != nil {
+		t.Fatalf("SetStatus: %v", err)
+	}
+	t.Setenv("JARVIS_JOB_ID", "j1")
+	tl := testTools(t, dir)
+
+	_, err = tl.Run(context.Background(), Action{Tool: "rabbitmq", Args: json.RawMessage(`{"op":"yield","wait-on":"c1","note":"n"}`)})
+	if err == nil || !strings.Contains(err.Error(), "rabbitmq yield refused") {
+		t.Fatalf("empty continuation: obs=%q err=%v", "", err)
+	}
+	j, err := st.Get("j1")
+	if err != nil {
+		t.Fatalf("Get after refusal: %v", err)
+	}
+	if j.Status != agentjob.Running {
+		t.Fatalf("status after refusal = %q, want running", j.Status)
+	}
+
+	_, err = tl.Run(context.Background(), Action{Tool: "rabbitmq", Args: json.RawMessage(`{"op":"yield","wait-on":"c1","note":"n","in-flight":"c1","next-steps":"read the result"}`)})
+	if err != nil {
+		t.Fatalf("yield with continuation: %v", err)
+	}
+	if !tl.Yielded {
+		t.Fatal("Tools.Yielded not set after a yield")
+	}
+	md, err := os.ReadFile(st.ContinuationMDPath("j1"))
+	if err != nil {
+		t.Fatalf("read continuation.md: %v", err)
+	}
+	if !strings.Contains(string(md), "## In flight") || !strings.Contains(string(md), "c1") ||
+		!strings.Contains(string(md), "## Next steps") || !strings.Contains(string(md), "read the result") {
+		t.Fatalf("continuation.md does not contain the filled sections: %s", md)
+	}
+	j, err = st.Get("j1")
+	if err != nil {
+		t.Fatalf("Get after yield: %v", err)
+	}
+	if j.Status != agentjob.Waiting || len(j.WaitOn) != 1 || j.WaitOn[0] != "c1" {
+		t.Fatalf("job = %q waitOn=%v, want waiting on c1", j.Status, j.WaitOn)
 	}
 }
