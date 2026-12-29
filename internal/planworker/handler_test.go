@@ -57,6 +57,21 @@ models:
     enabled: true
     home_location: gpu
     fallback_location: none
+  - id: windowed-a
+    display_name: Windowed A
+    location: local
+    engine: openai-compatible
+    endpoint: http://planner
+    roles: [planner]
+    context_tokens: 131072
+    vram_gb: 22
+    ram_gb: 100
+    thinking: ""
+    cost_per_mtok: 0
+    enabled: true
+    home_location: gpu
+    fallback_location: none
+    window: planning
   - id: planner-off
     display_name: Planner Off
     location: local
@@ -307,6 +322,48 @@ func TestRunResidentPlannerNotServed(t *testing.T) {
 	}
 	assertCalls(t, eng.calls)
 	assertCalls(t, eng.loaded, "some-other-model")
+}
+
+// TestRunPlanningWindowRefused: a window-only planner is not a resident
+// brain planner. The handler refuses it before any engine or cloud call;
+// the worker's separate window handoff remains responsible for these jobs.
+func TestRunPlanningWindowRefused(t *testing.T) {
+	eng := &stubEngine{loaded: []string{"brain-27b", "frontend-3b"}, chatOut: "plan"}
+	cloud := &stubCloud{}
+	h := newTestHandler(t, eng, cloud)
+
+	_, err := h.Run(context.Background(), testJob("windowed-a"))
+	if err == nil || !strings.Contains(err.Error(), "planning window") {
+		t.Fatalf("Run err = %v, want a planning-window refusal", err)
+	}
+	assertCalls(t, eng.calls)
+	assertCalls(t, cloud.calls)
+	assertCalls(t, eng.loaded, "brain-27b", "frontend-3b")
+}
+
+// TestLocalModelPlanningWindowRefused keeps the safety guard at the local
+// dispatch boundary too: even a direct call cannot reach the swap path.
+func TestLocalModelPlanningWindowRefused(t *testing.T) {
+	eng := &stubEngine{loaded: []string{"brain-27b", "frontend-3b"}}
+	h := newTestHandler(t, eng, &stubCloud{})
+	m := registry.Model{ID: "windowed-a", Engine: "openai-compatible", Endpoint: "http://planner", Window: registry.WindowPlanning}
+
+	_, err := h.localModel(context.Background(), m)
+	if err == nil || !strings.Contains(err.Error(), "planning window") {
+		t.Fatalf("localModel err = %v, want a planning-window refusal", err)
+	}
+	assertCalls(t, eng.calls)
+}
+
+// TestResidentEnginePlanningWindow: window-only models are not resident;
+// ordinary OpenAI-compatible planners keep the no-swap path.
+func TestResidentEnginePlanningWindow(t *testing.T) {
+	if residentEngine(registry.Model{Engine: "openai-compatible", Window: registry.WindowPlanning}) {
+		t.Fatal("a planning-window model must not use the resident engine path")
+	}
+	if !residentEngine(registry.Model{Engine: "openai-compatible"}) {
+		t.Fatal("an unrestricted OpenAI-compatible planner must remain resident")
+	}
 }
 
 // TestRunLocalOnlyFrontEndLoaded: the engine holds only the front-end

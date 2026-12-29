@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/ghreview"
 )
 
 func TestParseGoodBlock(t *testing.T) {
@@ -127,5 +129,102 @@ func TestInstructionsMentionsRules(t *testing.T) {
 		if !strings.Contains(Instructions, want) {
 			t.Errorf("Instructions missing %q", want)
 		}
+	}
+}
+
+func TestParseJSON(t *testing.T) {
+	raw := []byte(`{"verdict":"changes_requested","summary":"needs work","comments":[
+		{"path":"a.go","line":1,"body":"first","severity":""},
+		{"path":"b.go","line":2,"body":"second","severity":"blocker","id":"F2"},
+		{"path":"c.go","line":3,"body":"third"}
+	]}`)
+	v, err := ParseJSON(raw)
+	if err != nil {
+		t.Fatalf("ParseJSON: %v", err)
+	}
+	if len(v.Comments) != 3 {
+		t.Fatalf("got %d comments, want 3", len(v.Comments))
+	}
+	wantIDs := []string{"F1", "F2", "F3"}
+	wantSeverities := []string{SeverityMinor, SeverityBlocker, SeverityMinor}
+	for i, c := range v.Comments {
+		if c.ID != wantIDs[i] || c.Severity != wantSeverities[i] {
+			t.Errorf("comment %d id/severity = %q/%q, want %q/%q", i, c.ID, c.Severity, wantIDs[i], wantSeverities[i])
+		}
+	}
+	blockers := v.Blockers()
+	if len(blockers) != 1 || blockers[0].ID != "F2" {
+		t.Errorf("blockers = %+v, want only F2", blockers)
+	}
+
+	_, err = ParseJSON([]byte(`{"verdict":"comment","summary":"s","comments":[{"path":"a.go","line":1,"body":"x","severity":"major"}]}`))
+	if !errors.Is(err, ErrBadSeverity) {
+		t.Errorf("invalid severity error = %v, want ErrBadSeverity", err)
+	}
+
+	v, err = ParseJSON([]byte(`{"verdict":"approve","summary":"ok"}`))
+	if err != nil {
+		t.Fatalf("ParseJSON without comments: %v", err)
+	}
+	if len(v.Comments) != 0 {
+		t.Errorf("comments = %+v, want none", v.Comments)
+	}
+}
+
+func TestEffective(t *testing.T) {
+	tests := []struct {
+		name    string
+		verdict Verdict
+		want    string
+	}{
+		{
+			name: "minor only",
+			verdict: Verdict{
+				Verdict:  ChangesRequested,
+				Comments: []ghreview.Comment{{Severity: SeverityMinor}},
+			},
+			want: Comment,
+		},
+		{
+			name: "blocker",
+			verdict: Verdict{
+				Verdict:  ChangesRequested,
+				Comments: []ghreview.Comment{{Severity: SeverityBlocker}},
+			},
+			want: ChangesRequested,
+		},
+		{
+			name:    "approve",
+			verdict: Verdict{Verdict: Approve},
+			want:    Approve,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.verdict.Effective(); got != tc.want {
+				t.Errorf("Effective = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	out := "```review-verdict\n" +
+		`{"verdict":"changes_requested","summary":"old","comments":[` +
+		`{"path":"a.go","line":1,"body":"first"},` +
+		`{"path":"b.go","line":2,"body":"second"}]}` + "\n```"
+	v, err := Parse(out)
+	if err != nil {
+		t.Fatalf("Parse old block: %v", err)
+	}
+	if len(v.Comments) != 2 {
+		t.Fatalf("got %d comments, want 2", len(v.Comments))
+	}
+	for i, c := range v.Comments {
+		wantID := fmt.Sprintf("F%d", i+1)
+		if c.ID != wantID || c.Severity != SeverityMinor {
+			t.Errorf("comment %d id/severity = %q/%q, want %q/%q", i, c.ID, c.Severity, wantID, SeverityMinor)
+		}
+	}
+	if got := v.Effective(); got != Comment {
+		t.Errorf("old block Effective = %q, want %q", got, Comment)
 	}
 }

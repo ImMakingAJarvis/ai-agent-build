@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -45,9 +46,15 @@ func newAcceptanceEnv(t *testing.T, eng engine.Engine, acceptance []string) (*Lo
 	g := &perm.Guard{WorkDir: ws}
 	reg := ops.NewRegistry(tools.Shell{Guard: g}, tools.WriteFile{Guard: g})
 	var l *Loop
+	// A test can see the final status while HandleOpDone is still writing.
+	// Wait for it before the temp dirs are removed (cleanups run in reverse).
+	var inOpDone sync.RWMutex
+	t.Cleanup(func() { inOpDone.Lock(); defer inOpDone.Unlock() })
 	runner := &ops.Runner{
 		Registry: reg,
 		OnDone: func(jobID, opID string, res ops.Result) {
+			inOpDone.RLock()
+			defer inOpDone.RUnlock()
 			if err := l.HandleOpDone(jobID, opID, res); err != nil {
 				t.Errorf("HandleOpDone(%s, %s): %v", jobID, opID, err)
 			}

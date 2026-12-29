@@ -146,5 +146,6 @@ End to end: upload a plan on the dashboard, press Run planning now, and watch
   (which answers 500 to one, 2026-12-23); the planner is told to send a
   shorter one. A cut-off, malformed or refused write does not change the draft
   or reset the error tally; only a saved design, page or card counts as progress.
+  `remove_card` with a missing card ID is refused and leaves the draft unchanged.
 - The plan outgrows the context (131072 tokens): it fails and asks to split
   the request. Past two thirds the read tools are refused, so it writes.

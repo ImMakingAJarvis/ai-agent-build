@@ -20,13 +20,13 @@ depends_on:
 
 `plan-verify` answers one question live: **does a `plan_epic` job run on
 the planner the registry names, the way `cmd/worker` runs it, without
-disturbing the machine?** Unit tests prove the pipeline; this proves the
-path — registry entry, resident-planner dispatch, real completions on
-the engine, schema-valid task list, delivery. It exists because the
-planner default moved to the local brain (2026-12-13, PR #466) and a
-plan job that cannot run costs a swap window or a dead HERMES-style plan
-job (2026-12-13: a plan job whose model was disabled in the registry sat
-undelivered).
+disturbing the machine?** It covers always-resident local planners; a
+`window: planning` entry is refused before any engine call because this
+command cannot open the window that would stop the brain. Unit tests prove
+the pipeline; this proves the path — registry entry, resident-planner
+dispatch, real completions on the engine, schema-valid task list, delivery.
+The guard was added after the planning-window planner (PRs #909/#910) so
+the no-swap check cannot be bypassed by a window-only model.
 
 Delivery goes to stub sinks — a throwaway agentjob store under `-out`
 and a recording event publisher — so a verification run never ingests
@@ -46,7 +46,8 @@ events instead of publishing them.
   the registry endpoint (Bearer key via `models.AuthKey()`).
 - Output: `plan.md`, `tasks.json`, `delivered.json` and a stub store
   under `-out`; one `PASS`/`FAIL` line per check; exit 0 only when all
-  checks pass.
+  checks pass. A `window: planning` planner fails check 1 with a
+  planning-window refusal and does not contact the engine.
 - Writes nothing else: no queue, no real store, no board.
 
 ## Configuration
@@ -96,13 +97,20 @@ Expected: `PASS registry`, `PASS pipeline`, `PASS resident` (the
 engine's loaded-model set identical before and after), `PASS delivery`,
 `PASS local planner verified; artifacts in /tmp/plan-verify-…`. Open
 `plan.md` and skim `tasks.json`: the tasks must be real work items with
-acceptance checks and executors from the registry.
+acceptance checks and executors from the registry. For a job whose model
+has `window: planning`, expect `FAIL registry: ... requires a planning
+window ...` instead; those jobs belong to the planner container's window,
+not to this resident-run check.
 
 ## Failure modes
 
 - **Registry says no**: the job's `model_id` is disabled or not tagged
   `planner` → check 1 fails and the run stops (the 2026-12-13 HERMES-1
   shape: a plan job pointing at a model the registry retired).
+- **Planning window required**: a `window: planning` model is refused at
+  check 1 (and by `Handler.Run` as defense in depth), before any engine or
+  cloud call. Use the planner container's window; never open one from this
+  verification command.
 - **D1 naming gap**: the engine does not serve the registry id →
   `handler.Run` fails with "engine … does not serve …" and never swaps;
   check 2 then reports the loaded set unchanged. Resident planners match
@@ -110,9 +118,9 @@ acceptance checks and executors from the registry.
   (`mistral-5-nano` ↔ `nemochonk-compact`).
 - **A swap happened anyway**: check 2 fails when the loaded-model set
   changes across the run. On the `openai-compatible` engine (Strata) the
-  handler treats the planner as resident and must never unload it — a
-  FAIL here is a serious regression (it would stop the engine every live
-  rounds depend on).
+  handler treats an unrestricted planner as resident and must never unload
+  it; window-only planners are refused instead. A FAIL here is a serious
+  regression (it would stop the engine every live round depends on).
 - **Decompose churn**: an invalid task list retries up to
   `maxDecomposeRetries`, then fails check 3 — read the pipeline error,
   the prompt or the schema, not the engine.

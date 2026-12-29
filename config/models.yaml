@@ -151,12 +151,13 @@ models:
   # It needs the whole 4090, so it runs only in a planning window, while the
   # brain is out; the worker parks its jobs until then. No start/stop here:
   # jarvis-swap owns the container.
+  # reviewer: the local PR reviewer (review.local). The review worker calls this engine inside a planning window and gives the model only the fixed tools in internal/reviewlocal.
   - id: deepseek-v4.1-flash-1214-q2
     display_name: DeepSeek V4.1 Flash 1214 (2-bit, planning window)
     location: local
     engine: openai-compatible
     endpoint: http://localhost:11437/v1
-    roles: [planner, designer]
+    roles: [planner, designer, reviewer]
     context_tokens: 131072
     vram_gb: 22
     ram_gb: 100
