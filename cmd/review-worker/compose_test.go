@@ -10,13 +10,13 @@ import (
 )
 
 // The review containers must stay CPU-only (Job 12a of
-// docs/pr-review-build-plan.md): the reviewers run the claude CLI against the
-// Anthropic API, so a GPU reservation in their service block would let a
-// reviewer load the 27B and wedge the 4090. These tests fail if any of the
-// four review service blocks in docker-compose.yml carries a GPU.
+// docs/pr-review-build-plan.md): the cloud reviewers run the claude CLI against
+// the Anthropic API, and the local reviewer uses the planner engine, so a GPU
+// reservation in any service block would wedge the 4090. These tests fail if
+// any of the five review service blocks in docker-compose.yml carries a GPU.
 
 // reviewServices are the compose service names that must never carry a GPU.
-var reviewServices = []string{"review-sonnet", "review-opus", "review-fable", "review-sweep"}
+var reviewServices = []string{"review-sonnet", "review-opus", "review-fable", "review-local", "review-sweep"}
 
 // composeServiceBlocks parses the services map of a compose file. It returns
 // the raw block of each service so a scanner can inspect it.
@@ -28,6 +28,26 @@ func composeServiceBlocks(content string) (map[string]any, error) {
 		return nil, err
 	}
 	return doc.Services, nil
+}
+
+// blockStrings collects every string in a parsed block, including map keys so
+// a forbidden key such as network_mode cannot hide from the scanner.
+func blockStrings(v any) []string {
+	var values []string
+	switch node := v.(type) {
+	case map[string]any:
+		for key, child := range node {
+			values = append(values, key)
+			values = append(values, blockStrings(child)...)
+		}
+	case []any:
+		for _, child := range node {
+			values = append(values, blockStrings(child)...)
+		}
+	case string:
+		values = append(values, node)
+	}
+	return values
 }
 
 // gpuInService reports whether a parsed service block carries a GPU: a
@@ -133,7 +153,7 @@ func repoRootCompose(t *testing.T) string {
 }
 
 // TestComposeReviewNoGPU reads the real docker-compose.yml and fails if any
-// of the four review service blocks appears in the same block as devices: or
+// of the five review service blocks appears in the same block as devices: or
 // nvidia. It also fails if a review service is missing from the file, so a
 // rename or deletion cannot quietly drop the guarantee.
 func TestComposeReviewNoGPU(t *testing.T) {
@@ -156,6 +176,82 @@ func TestComposeReviewNoGPU(t *testing.T) {
 		}
 		if findings[name] {
 			t.Errorf("service %s carries a GPU (devices: or nvidia in its block)", name)
+		}
+	}
+}
+
+// TestComposeReviewLocalOffline reads the real compose file and keeps the
+// local reviewer offline: no cloud env file, no socket or network override,
+// and a model id read from the command rather than pinned in this test.
+func TestComposeReviewLocalOffline(t *testing.T) {
+	path := repoRootCompose(t)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	services, err := composeServiceBlocks(string(content))
+	if err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	block, ok := services["review-local"]
+	if !ok {
+		t.Fatalf("review-local missing from docker-compose.yml")
+	}
+	serviceBlock, ok := block.(map[string]any)
+	if !ok {
+		t.Fatalf("review-local block is not a mapping")
+	}
+
+	command, ok := serviceBlock["command"].([]any)
+	if !ok {
+		t.Fatalf("review-local command is not a list")
+	}
+	var queueOK, modelOK bool
+	var modelID string
+	for i := 0; i+1 < len(command); i++ {
+		flag, flagOK := command[i].(string)
+		value, valueOK := command[i+1].(string)
+		if !flagOK || !valueOK {
+			continue
+		}
+		switch flag {
+		case "-queue":
+			if value == "review.local" {
+				queueOK = true
+			}
+		case "-model":
+			modelID = value
+			if value != "" && value != "sonnet" && value != "opus" && value != "fable" {
+				modelOK = true
+			}
+		}
+	}
+	if !queueOK {
+		t.Error("review-local command must contain -queue followed by review.local")
+	}
+	if !modelOK {
+		t.Errorf("review-local command must contain -model followed by a non-cloud id (got %q)", modelID)
+	}
+
+	envFile, ok := serviceBlock["env_file"].([]any)
+	if !ok {
+		t.Fatalf("review-local env_file is not a list")
+	}
+	for _, entry := range envFile {
+		value, isString := entry.(string)
+		if !isString {
+			t.Fatalf("review-local env_file entry is not a string")
+		}
+		if strings.HasSuffix(value, "agent.env") {
+			t.Errorf("review-local must not load agent.env: %s", value)
+		}
+	}
+
+	for _, value := range blockStrings(block) {
+		for _, forbidden := range []string{"ANTHROPIC", "docker.sock", "network_mode"} {
+			if strings.Contains(value, forbidden) {
+				t.Errorf("review-local block contains forbidden %q: %q", forbidden, value)
+			}
 		}
 	}
 }
