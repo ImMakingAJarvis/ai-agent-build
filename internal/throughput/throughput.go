@@ -194,12 +194,17 @@ type EngineRequest struct {
 
 // Engine reads the brain's /metrics. The zero value is usable.
 type Engine struct {
-	// URL is the engine's metrics endpoint (default BRAIN_METRICS_URL,
-	// else http://127.0.0.1:11434/metrics).
+	// URL is the engine's metrics endpoint. A non-empty URL wins over
+	// BRAIN_METRICS_URL; otherwise the environment supplies the default,
+	// else http://127.0.0.1:11434/metrics.
 	URL string
 	// KeyFile holds the engine's Bearer key (Strata gates /metrics; the
-	// llama.cpp rollback engines ignore the header). Empty disables it.
+	// llama.cpp rollback engines ignore the header). Empty uses the default
+	// key path; an unreadable or empty file sends no Authorization header.
 	KeyFile string
+	// Key is an already-loaded Bearer key. When non-empty it takes precedence
+	// over KeyFile, letting callers reuse the key their server already loaded.
+	Key string
 	// HTTP client (default 5 s timeout — a dead engine must not stall the
 	// panel or the guard).
 	HTTP *http.Client
@@ -212,11 +217,11 @@ const (
 )
 
 func (e *Engine) url() string {
-	if u := os.Getenv("BRAIN_METRICS_URL"); u != "" {
-		return u
-	}
 	if e.URL != "" {
 		return e.URL
+	}
+	if u := os.Getenv("BRAIN_METRICS_URL"); u != "" {
+		return u
 	}
 	return defaultEngineURL
 }
@@ -252,7 +257,9 @@ func (e *Engine) Window(ctx context.Context) (MetricsWindow, error) {
 	// JSON document this package decodes (requests[], totals). Pinning
 	// anything else silently zeroes every round's tok/s (improve-lw5).
 	req.Header.Set("Accept", "application/json")
-	if key, err := os.ReadFile(e.keyFile()); err == nil {
+	if e.Key != "" {
+		req.Header.Set("Authorization", "Bearer "+e.Key)
+	} else if key, err := os.ReadFile(e.keyFile()); err == nil {
 		if k := strings.TrimSpace(string(key)); k != "" {
 			req.Header.Set("Authorization", "Bearer "+k)
 		}

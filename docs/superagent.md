@@ -108,7 +108,9 @@ stdout; exit 0 iff the goal was completed.
   to `transcript.txt` and the Redis live stream, and exit 0 = done.
 - A `rabbitmq` `op=yield` call ends the run `YIELDED` (exit 0), parks the
   job in `waiting` on its correlation ids, and the switchboard's wake
-  restarts it — the event flow is in `docs/event-driven.md`.
+  restarts it — the event flow is in `docs/event-driven.md`. It requires
+  `in-flight` and `next-steps`, and writes the job's `continuation.md` and
+  `continuation.json`; an empty mandatory section is refused (invariant 8).
 - `jarvis-jobs`: `-driver superagent` is accepted on `run` and `add`,
   and `next`/`show` report it.
 - `scripts/agent-run` (the round loop):

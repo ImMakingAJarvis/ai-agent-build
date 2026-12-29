@@ -394,3 +394,34 @@ func TestAgentCutOffCallBeforeEngineError(t *testing.T) {
 		t.Fatal("the model was not told that its call was cut off")
 	}
 }
+
+func TestAgentRemoveCardOnlySavesRealChanges(t *testing.T) {
+	second := goodCard()
+	second.ID = "second-card"
+	m := &script{turns: []Message{
+		call("remove_card", map[string]any{"id": goodCard().ID}),
+		call("remove_card", map[string]any{"id": "missing-card"}),
+		call("finish", map[string]any{}),
+	}}
+	saves := 0
+	a := &Agent{Model: m, Reader: &Reader{Repo: testRepo(t)},
+		Draft: &Plan{Design: goodDesign, Cards: []Card{goodCard(), second}},
+		Save:  func(*Plan) { saves++ }}
+	p, err := a.Run(context.Background(), Brief{Title: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saves != 1 {
+		t.Fatalf("got %d draft saves, want only the real removal", saves)
+	}
+	if len(p.Cards) != 1 || p.Cards[0].ID != second.ID {
+		t.Fatalf("cards after removal: %+v", p.Cards)
+	}
+	told := false
+	for _, x := range m.seen {
+		told = told || strings.Contains(x.Content, "refused: there is no card missing-card")
+	}
+	if !told {
+		t.Fatal("the model was not told that the missing card was refused")
+	}
+}

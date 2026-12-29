@@ -5,8 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/reviewcfg"
 )
 
 // registryPath is config/models.yaml at the repo root, relative to this package.
@@ -190,6 +193,48 @@ func TestLoadRealRegistry(t *testing.T) {
 			t.Error("a cloud model must carry a cost")
 		}
 	})
+}
+
+func TestLocalReviewerRegistered(t *testing.T) {
+	cfg, err := reviewcfg.Load(filepath.Join("..", "..", "config", "review.yaml"))
+	if err != nil {
+		t.Fatalf("load review config: %v", err)
+	}
+
+	var local []string
+	for id, reviewer := range cfg.Reviewers {
+		if reviewer.Queue == "review.local" {
+			local = append(local, id)
+		}
+	}
+	if len(local) != 1 {
+		t.Fatalf("review.local reviewers = %v, want exactly one", local)
+	}
+
+	reg, err := Load(registryPath(t))
+	if err != nil {
+		t.Fatalf("load model registry: %v", err)
+	}
+	id := local[0]
+	m, ok := reg.Get(id)
+	if !ok {
+		t.Fatalf("reviewer %q is not in the model registry", id)
+	}
+	if !m.Enabled {
+		t.Errorf("reviewer %q is disabled", id)
+	}
+	if m.Window != WindowPlanning {
+		t.Errorf("reviewer %q window = %q, want %q", id, m.Window, WindowPlanning)
+	}
+	if m.Engine != "openai-compatible" {
+		t.Errorf("reviewer %q engine = %q, want openai-compatible", id, m.Engine)
+	}
+	if m.Location != "local" {
+		t.Errorf("reviewer %q location = %q, want local", id, m.Location)
+	}
+	if !slices.Contains(m.Roles, "reviewer") {
+		t.Errorf("reviewer %q roles = %v, want reviewer", id, m.Roles)
+	}
 }
 
 // TestLocalEntriesDeclareCapabilities (M6.1f): every local entry declares
@@ -403,7 +448,7 @@ func TestByRoleRealRegistry(t *testing.T) {
 		{"planner", []string{"mistral-5-nano", "deepseek-v4.1-flash-1214-q2", "qwen4-35b-a3b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5", "claude-opus-5-5"}},
 		{"executor", []string{"mistral-5-nano", "qwen4-35b-a3b", "voicechat-11b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5"}},
 		{"designer", []string{"deepseek-v4.1-flash-1214-q2"}},
-		{"reviewer", []string{"claude-sonnet-5-5"}},
+		{"reviewer", []string{"deepseek-v4.1-flash-1214-q2", "claude-sonnet-5-5"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.role, func(t *testing.T) {
