@@ -182,3 +182,89 @@ func TestLoadRepoConfig(t *testing.T) {
 		t.Error("repo config: opus price is 0 — a zero would bypass the month cap")
 	}
 }
+
+func TestBatchDefaults(t *testing.T) {
+	c, err := Parse([]byte(job1aYAML))
+	if err != nil {
+		t.Fatalf("Parse without batch: %v", err)
+	}
+	if c.Batch.Size != 10 || c.Batch.CooldownMinutes != 60 || c.Batch.PerReviewMinutes != 45 || c.Batch.MaxAttempts != 2 {
+		t.Errorf("batch defaults = %+v, want size 10, cooldown 60, per-review 45, attempts 2", c.Batch)
+	}
+
+	negativeSize := strings.Replace(job1aYAML, "max_rounds: 3", "max_rounds: 3\nbatch:\n  size: -1", 1)
+	if _, err := Parse([]byte(negativeSize)); err == nil || !strings.Contains(err.Error(), "batch.size") {
+		t.Errorf("negative batch size error = %v, want an error containing batch.size", err)
+	}
+}
+
+func TestAuthorAllowed(t *testing.T) {
+	c := Config{Authors: []string{"Nathan219", "thisappismakingajarvis[bot]"}}
+	tests := []struct {
+		name  string
+		login string
+		want  bool
+	}{
+		{name: "owner", login: "Nathan219", want: true},
+		{name: "app bot", login: "thisappismakingajarvis[bot]", want: true},
+		{name: "case and whitespace insensitive", login: " " + strings.ToLower("Nathan219") + " ", want: true},
+		{name: "other author", login: "dependabot[bot]", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := c.AuthorAllowed(tt.login); got != tt.want {
+				t.Errorf("AuthorAllowed(%q) = %v, want %v", tt.login, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestProtected(t *testing.T) {
+	c := Config{SensitivePaths: []string{"docker/", "go.mod", "internal/planner"}}
+	tests := []struct {
+		name string
+		path string
+		want bool
+	}{
+		{name: "directory child", path: "docker/x", want: true},
+		{name: "directory itself", path: "docker/", want: true},
+		{name: "exact file", path: "go.mod", want: true},
+		{name: "file prefix is not enough", path: "go.mod.bak", want: false},
+		{name: "non-directory entry is exact", path: "internal/planner/window.go", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := c.Protected(tt.path); got != tt.want {
+				t.Errorf("Protected(%q) = %v, want %v", tt.path, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRepoConfig(t *testing.T) {
+	c, err := Load("../../config/review.yaml")
+	if err != nil {
+		t.Fatalf("Load(repo config): %v", err)
+	}
+	if len(c.MergeAllow) != 0 {
+		t.Errorf("MergeAllow = %v, want empty", c.MergeAllow)
+	}
+	if c.Batch.Size != 10 || c.Batch.CooldownMinutes != 60 || c.Batch.PerReviewMinutes != 45 || c.Batch.MaxAttempts != 2 {
+		t.Errorf("repo batch = %+v, want 10/60/45/2", c.Batch)
+	}
+	for _, want := range []string{"Nathan219", "thisappismakingajarvis[bot]"} {
+		found := false
+		for _, got := range c.Authors {
+			if got == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("Authors = %v, want entry %q", c.Authors, want)
+		}
+	}
+	if !c.Protected("config/review.yaml") {
+		t.Error("Protected(config/review.yaml) = false, want true")
+	}
+}
