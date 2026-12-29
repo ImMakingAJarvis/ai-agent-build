@@ -39,37 +39,59 @@ func TestPRFiles(t *testing.T) {
 }
 
 func TestCIState(t *testing.T) {
+	const noStatus = `{"state":"pending","total_count":0}`
 	tests := []struct {
-		name     string
-		sha      string
-		response string
-		want     string
+		name   string
+		status string
+		checks string
+		want   string
 	}{
-		{name: "success", sha: "abc123", response: `{"state":"success"}`, want: "success"},
-		{name: "failure", sha: "def456", response: `{"state":"failure"}`, want: "failure"},
-		{name: "empty means pending", sha: "ghi789", response: `{}`, want: "pending"},
+		{"green checks without statuses", noStatus, `{"total_count":2,"check_runs":[{"status":"completed","conclusion":"success"},{"status":"completed","conclusion":"skipped"}]}`, "success"},
+		{"green status without checks", `{"state":"success","total_count":1}`, `{}`, "success"},
+		{"failed check", noStatus, `{"total_count":2,"check_runs":[{"status":"completed","conclusion":"success"},{"status":"completed","conclusion":"failure"}]}`, "failure"},
+		{"cancelled check", noStatus, `{"total_count":1,"check_runs":[{"status":"completed","conclusion":"cancelled"}]}`, "failure"},
+		{"running check", noStatus, `{"total_count":2,"check_runs":[{"status":"completed","conclusion":"success"},{"status":"in_progress"}]}`, "pending"},
+		{"failed status", `{"state":"failure","total_count":1}`, `{"total_count":1,"check_runs":[{"status":"completed","conclusion":"success"}]}`, "failure"},
+		{"pending status", `{"state":"pending","total_count":1}`, `{"total_count":1,"check_runs":[{"status":"completed","conclusion":"success"}]}`, "pending"},
+		{"only skipped checks", noStatus, `{"total_count":1,"check_runs":[{"status":"completed","conclusion":"skipped"}]}`, "pending"},
+		{"nothing reported", `{}`, `{}`, "pending"},
 	}
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
-			var gotPath string
 			c := newPRTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-				gotPath = r.URL.Path
-				w.Write([]byte(tt.response))
+				switch r.URL.Path {
+				case "/repos/o/r/commits/abc123/status":
+					w.Write([]byte(tt.status))
+				case "/repos/o/r/commits/abc123/check-runs":
+					w.Write([]byte(tt.checks))
+				default:
+					t.Errorf("unexpected path %q", r.URL.Path)
+				}
 			})
-
-			got, err := c.CIState(context.Background(), tt.sha)
+			got, err := c.CIState(context.Background(), "abc123")
 			if err != nil {
 				t.Fatalf("CIState: %v", err)
 			}
 			if got != tt.want {
 				t.Errorf("state = %q, want %q", got, tt.want)
 			}
-			wantPath := "/repos/o/r/commits/" + tt.sha + "/status"
-			if gotPath != wantPath {
-				t.Errorf("path = %q, want %q", gotPath, wantPath)
-			}
 		})
+	}
+}
+
+func TestCIStateReadsEveryPage(t *testing.T) {
+	c := newPRTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/o/r/commits/abc123/status":
+			w.Write([]byte(`{}`))
+		case r.URL.Query().Get("page") == "1":
+			w.Write([]byte(`{"total_count":2,"check_runs":[{"status":"completed","conclusion":"success"}]}`))
+		default:
+			w.Write([]byte(`{"total_count":2,"check_runs":[{"status":"completed","conclusion":"failure"}]}`))
+		}
+	})
+	if got, err := c.CIState(context.Background(), "abc123"); err != nil || got != "failure" {
+		t.Errorf("CIState = %q, %v, want failure", got, err)
 	}
 }
 

@@ -24,20 +24,60 @@ func (c Client) PRFiles(ctx context.Context, pr int) ([]string, error) {
 	return files, nil
 }
 
-// CIState returns the combined commit status at sha. GitHub reports
-// "success", "pending" or "failure"; an empty state reads as "pending".
+// CIState returns the CI state at sha: "success", "pending" or "failure". It
+// combines the commit statuses with the check runs, because GitHub Actions
+// reports only check runs and leaves the combined status "pending" forever.
+// No status and no check run at all reads as "pending".
 func (c Client) CIState(ctx context.Context, sha string) (string, error) {
-	var out struct {
-		State string `json:"state"`
+	var status struct {
+		State      string `json:"state"`
+		TotalCount int    `json:"total_count"`
 	}
 	path := fmt.Sprintf("/repos/%s/commits/%s/status", c.Repo, sha)
-	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+	if err := c.do(ctx, http.MethodGet, path, nil, &status); err != nil {
 		return "", err
 	}
-	if out.State == "" {
+	if status.State == "failure" || status.State == "error" {
+		return "failure", nil
+	}
+	passed := status.TotalCount > 0 && status.State == "success"
+	pending := status.TotalCount > 0 && status.State != "success"
+
+	const perPage = 100
+	for page, seen := 1, 0; ; page++ {
+		var checks struct {
+			TotalCount int `json:"total_count"`
+			CheckRuns  []struct {
+				Status     string `json:"status"`
+				Conclusion string `json:"conclusion"`
+			} `json:"check_runs"`
+		}
+		path = fmt.Sprintf("/repos/%s/commits/%s/check-runs?per_page=%d&page=%d", c.Repo, sha, perPage, page)
+		if err := c.do(ctx, http.MethodGet, path, nil, &checks); err != nil {
+			return "", err
+		}
+		for _, run := range checks.CheckRuns {
+			if run.Status != "completed" {
+				pending = true
+				continue
+			}
+			switch run.Conclusion {
+			case "success":
+				passed = true
+			case "neutral", "skipped":
+			default: // failure, cancelled, timed_out, action_required, stale
+				return "failure", nil
+			}
+		}
+		seen += len(checks.CheckRuns)
+		if len(checks.CheckRuns) == 0 || seen >= checks.TotalCount {
+			break
+		}
+	}
+	if pending || !passed {
 		return "pending", nil
 	}
-	return out.State, nil
+	return "success", nil
 }
 
 // Mergeable reports whether PR pr can be merged. GitHub answers null
