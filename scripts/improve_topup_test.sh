@@ -94,5 +94,15 @@ rm "$tmp/data/think-paused"
 run_think >/dev/null
 job think-t1 && ok "think resumes when flag removed" || bad "think resumes when flag removed"
 
+# 6. A real verification job tagged improve is not an idle-floor job.
+floor="$tmp/floor"
+mkdir -p "$floor/jobs/real-verify" "$floor/jobs/idle-run"
+printf '%s' '{"status":"ready"}' > "$floor/jobs/real-verify/state.json"
+printf '%s' '{"status":"ready"}' > "$floor/jobs/idle-run/state.json"
+printf '%s' '{"tags":["improve"],"class":"build","source":"verify"}' > "$floor/jobs/real-verify/job.json"
+printf '%s' '{"tags":["improve"],"class":"background","source":"improve"}' > "$floor/jobs/idle-run/job.json"
+count=$(JARVIS_DATA_DIR="$floor" python3 -c 'import sys; sys.path.insert(0, "scripts"); import improve_topup as m; print(m.count_active_improve())')
+check "real tagged verification does not satisfy idle floor" "$count" "1"
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

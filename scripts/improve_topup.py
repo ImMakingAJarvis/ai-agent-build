@@ -63,7 +63,7 @@ def job_exists(jid):
 
 
 def count_active_improve():
-    """Improve-tagged jobs in an active state (the queue's improve depth)."""
+    """Active idle improve runs, not real work that merely carries the tag."""
     n = 0
     jobs = os.path.join(DATA_DIR, "jobs")
     if not os.path.isdir(jobs):
@@ -76,7 +76,9 @@ def count_active_improve():
                 if json.load(f).get("status") not in ACTIVE:
                     continue
             with open(jj) as f:
-                if "improve" in (json.load(f).get("tags") or []):
+                spec = json.load(f)
+                tags = spec.get("tags") or []
+                if "improve" in tags and spec.get("class") == "background":
                     n += 1
         except (OSError, ValueError):
             continue

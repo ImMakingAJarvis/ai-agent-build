@@ -34,10 +34,13 @@ and the think fallback is paused (`think-paused` flag).
 ## Interfaces
 
 - `jarvis-improve-topup.timer` (15 min) runs `scripts/improve_topup.py`,
-  which keeps `IMPROVE_FLOOR` (default 2) improve jobs ready from the repo
-  backlog plus the live backlog. When the backlog is exhausted it enqueues
-  an `improve-refill-<YYYYMMDD>-<n>` job — repeatable, gated only on no
-  `improve-refill-*` job being active (not one per day any more).
+  which keeps `IMPROVE_FLOOR` (default 2) idle improve jobs ready from the
+  repo backlog plus the live backlog. The floor counts only active jobs
+  with both the `improve` tag and `class=background`; tagged build or
+  verification jobs are real work and do not satisfy it. When the backlog
+  is exhausted it enqueues an `improve-refill-<YYYYMMDD>-<n>` job —
+  repeatable, gated only on no `improve-refill-*` job being active (not
+  one per day any more).
 - `jarvis-improve` CLI: `add`, `list`, `show`, `approve`, `reject`,
   `schedule`. Approve records the decision and queues the planning job
   `improveplan-<proposal-id>` (class build, tags improve,plan); the first
