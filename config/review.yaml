@@ -35,7 +35,8 @@ reviewers:
     queue: review.fable
     kind: cloud
     needs_release: true
-  qwen3.8-27b:
+  # The local PR reviewer, served by the planner engine only inside a planning window (specs/review-queues.md). The full registry id, never the `local` alias — that one still maps to sonnet in internal/reviewrequest. It is the only reviewer on review.local: reviewcfg rejects a second one on the same queue.
+  deepseek-v4.1-flash-1214-q2:
     queue: review.local
     kind: local
     needs_release: false

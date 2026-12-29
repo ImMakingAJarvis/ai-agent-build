@@ -70,6 +70,9 @@ func (h *Handler) Run(ctx context.Context, job *Job) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := planningWindowRefusal(m); err != nil {
+		return nil, err
+	}
 
 	var model Model
 	local := false
@@ -134,6 +137,12 @@ func (h *Handler) model(id string) (registry.Model, error) {
 // model is unloaded (never the front-end model), the planner is loaded, and
 // the handle's Release restores the previous model.
 func (h *Handler) localModel(ctx context.Context, m registry.Model) (Model, error) {
+	// A window-only planner must go through the planner container. In
+	// particular, do not let it fall through to the load/unload path: that
+	// could evict the brain to make room for the planner.
+	if err := planningWindowRefusal(m); err != nil {
+		return nil, err
+	}
 	eng := h.Engines(m.Endpoint)
 	if residentEngine(m) {
 		loaded, err := eng.Loaded(ctx)
@@ -178,12 +187,26 @@ func (h *Handler) localModel(ctx context.Context, m registry.Model) (Model, erro
 // serves one fixed model, loaded when the engine starts and not loadable or
 // unloadable from a client: an `openai-compatible` engine (Strata, the
 // brain since 2026-12-08). An Ollama or llama.cpp engine loads models from
-// the client and keeps the swap path.
+// the client and keeps the swap path. A model with `window: planning` is
+// not resident outside its planning window, so it is excluded here; the
+// caller refuses it before either path can swap anything.
 //
 // The distinction matters for safety, not just capability: the swap path
 // unloads whatever is loaded to make room, and on the brain that would stop
 // the engine every local round, chat and voice reply depends on.
-func residentEngine(m registry.Model) bool { return m.Engine == "openai-compatible" }
+func residentEngine(m registry.Model) bool {
+	return m.Engine == "openai-compatible" && m.Window == ""
+}
+
+// planningWindowRefusal is the contract for handlers that cannot open a
+// planning window. The worker parks these jobs for the planner container;
+// direct handler and plan-verify runs must fail before touching an engine.
+func planningWindowRefusal(m registry.Model) error {
+	if m.Window == registry.WindowPlanning {
+		return fmt.Errorf("model %s requires a planning window; run it through the planner container", m.ID)
+	}
+	return nil
+}
 
 // serves reports whether the engine's loaded models include the registry
 // model. The engine reports the name it serves, which is not always the
