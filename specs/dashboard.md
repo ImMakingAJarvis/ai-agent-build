@@ -557,7 +557,11 @@ the next page load; it becomes selectable once `config/models.yaml` has it.
   `/api/local-throughput` + `/html/local-throughput` (card lw-5: the last
   24 h of local rounds — wall time, tokens, decode tok/s from the brain's
   `/metrics`, slot, concurrency — the hourly buckets, and the 1-worker vs
-  2-worker summary row; read-only), `/api/queue*`, `/api/queue/plan` (pq-3,
+  2-worker summary row; read-only). The scrape uses the configured
+  `ENGINE_URL` plus the key loaded from `ENGINE_AUTH_FILE`, not the
+  zero-value host-loopback default, so it works from the dashboard container;
+  an unavailable engine leaves the rounds visible with `engine_ok:false` and
+  an explanatory note. `/api/queue*`, `/api/queue/plan` (pq-3,
   read-only: `running` = every claimed/running job with lane, worker,
   driver and start time, oldest first; `runnable` = `agentjob.Store.
   PlanReady` in picker order, minus needs-brain jobs (the brain hold and
