@@ -27,9 +27,11 @@ type Client struct {
 
 // Comment is one inline review comment on a file/line of the diff.
 type Comment struct {
-	Path string `json:"path"`
-	Line int    `json:"line"`
-	Body string `json:"body"`
+	Path     string `json:"path"`
+	Line     int    `json:"line"`
+	Body     string `json:"body"`
+	ID       string `json:"id,omitempty"`       // local to the verdict, never sent to GitHub
+	Severity string `json:"severity,omitempty"` // local to the verdict, never sent to GitHub
 }
 
 // OpenPR is the slice of a pull request the review bot needs.
@@ -189,14 +191,14 @@ func foldComments(comments []Comment) string {
 
 // ghPR is the wire shape of a pull request entry.
 type ghPR struct {
-	Number int    `json:"number"`
-	Draft  bool   `json:"draft"`
+	Number int  `json:"number"`
+	Draft  bool `json:"draft"`
 	User   struct {
 		Login string `json:"login"`
 	} `json:"user"`
 	Head struct {
-		SHA string `json:"sha"`
-		Ref string `json:"ref"`
+		SHA  string `json:"sha"`
+		Ref  string `json:"ref"`
 		Repo struct {
 			FullName string `json:"full_name"`
 		} `json:"repo"`
@@ -240,8 +242,8 @@ func (c Client) ListOpenPRs(ctx context.Context) ([]OpenPR, error) {
 
 // ghReview is the wire shape of a submitted review.
 type ghReview struct {
-	ID       int64 `json:"id"`
-	User     struct {
+	ID   int64 `json:"id"`
+	User struct {
 		Login string `json:"login"`
 	} `json:"user"`
 	State    string `json:"state"`
@@ -267,4 +269,3 @@ func (c Client) ListReviews(ctx context.Context, pr int) ([]Review, error) {
 	}
 	return reviews, nil
 }
-
