@@ -232,7 +232,7 @@ func TestRunYield(t *testing.T) {
 
 	replies := []string{
 		`{"steps": ["submit the work and wait for it"], "done_criteria": "the result is consumed"}`,
-		actionOf("rabbitmq", map[string]any{"op": "yield", "wait-on": "c1", "note": "consume the result and finish"}),
+		actionOf("rabbitmq", map[string]any{"op": "yield", "wait-on": "c1", "note": "consume the result and finish", "in-flight": "c1: work in flight", "next-steps": "consume the result and finish"}),
 	}
 	fm := &fakeModel{replies: replies}
 	a := New(fm, testTools(t, dir))

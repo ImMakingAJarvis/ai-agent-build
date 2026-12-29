@@ -2,6 +2,15 @@
 month_cap_usd: 10
 max_open_prs: 2
 max_rounds: 3
+# Who may be reviewed. Any other PR author is skipped.
+authors:
+  - Nathan219
+  - thisappismakingajarvis[bot]
+batch:
+  size: 10 # this many ready PRs open a window by themselves
+  cooldown_minutes: 60 # after a review window was cut short
+  per_review_minutes: 45 # a review over this is marked failed
+  max_attempts: 2
 max_open_points: 10
 # Empty until Nathan adds a model id. No model merges to main while this is empty.
 merge_allow: []
@@ -26,7 +35,8 @@ reviewers:
     queue: review.fable
     kind: cloud
     needs_release: true
-  qwen3.8-27b:
+  # The local PR reviewer, served by the planner engine only inside a planning window (specs/review-queues.md). The full registry id, never the `local` alias — that one still maps to sonnet in internal/reviewrequest. It is the only reviewer on review.local: reviewcfg rejects a second one on the same queue.
+  deepseek-v4.1-flash-1214-q2:
     queue: review.local
     kind: local
     needs_release: false
@@ -42,3 +52,16 @@ sensitive_paths:
   - scripts/jarvis-secrets
   - docker-compose.yml
   - scripts/agent-run
+  - .github/
+  - docker/
+  - go.mod
+  - go.sum
+  - config/review.yaml
+  - config/models.yaml
+  - cmd/review-broker/
+  - cmd/review-offline/
+  - cmd/planner/
+  - internal/planner/
+  - internal/reviewlocal/
+  - internal/reviewturn/
+  - prompts/

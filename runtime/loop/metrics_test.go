@@ -134,8 +134,20 @@ func runGateA(t *testing.T, l *Loop, store *agentjob.Store, release chan struct{
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if ran, err := l.Step(ctx); err != nil || !ran {
-		t.Fatalf("step 3 = %v, %v", ran, err)
+	// The store says ready a moment before the loop queues the job, so an
+	// early Step can find nothing to run: step until it does.
+	for {
+		ran, err := l.Step(ctx)
+		if err != nil {
+			t.Fatalf("step 3: %v", err)
+		}
+		if ran {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("step 3: job a was never queued")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
