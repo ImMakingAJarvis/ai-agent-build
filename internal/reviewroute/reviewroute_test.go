@@ -65,3 +65,44 @@ func TestQueue(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalReviewerRoutesToLocalQueue(t *testing.T) {
+	cfg, err := reviewcfg.Load("../../config/review.yaml")
+	if err != nil {
+		t.Fatalf("load review config: %v", err)
+	}
+
+	var localID string
+	localCount := 0
+	for id, reviewer := range cfg.Reviewers {
+		if reviewer.Kind == "local" {
+			localID = id
+			localCount++
+		}
+	}
+	if localCount != 1 {
+		t.Fatalf("found %d local reviewers, want exactly one", localCount)
+	}
+
+	queue, err := Queue(localID, cfg)
+	if err != nil {
+		t.Fatalf("Queue(%q) returned an error: %v", localID, err)
+	}
+	if queue != "review.local" {
+		t.Errorf("Queue(%q) = %q, want review.local", localID, queue)
+	}
+
+	if _, err := Queue("local", cfg); err == nil {
+		t.Error("Queue(\"local\") succeeded, want an error")
+	} else if !strings.Contains(err.Error(), "local") {
+		t.Errorf("Queue(\"local\") error %q does not contain local", err)
+	}
+
+	queue, err = Queue("planner", cfg)
+	if err != nil {
+		t.Fatalf("Queue(\"planner\") returned an error: %v", err)
+	}
+	if queue != "review.opus" {
+		t.Errorf("Queue(\"planner\") = %q, want review.opus", queue)
+	}
+}
