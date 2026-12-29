@@ -37,9 +37,9 @@ import (
 
 // Machines is the whole /machines page in one JSON body.
 type Machines struct {
-	Nodes   []Node   `json:"nodes"`
-	Leases  []Lease  `json:"leases"`
-	Waiting []Wait `json:"waiting,omitempty"` // mv-6 fills this
+	Nodes   []Node  `json:"nodes"`
+	Leases  []Lease `json:"leases"`
+	Waiting []Wait  `json:"waiting,omitempty"` // mv-6 fills this
 	// Errors is never omitempty: /api/machines always carries the array
 	// (empty when every probe answered) so a client can tell "no probe
 	// failures" from a missing field.
@@ -50,14 +50,14 @@ type Machines struct {
 type Node struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
-	Kind  string `json:"kind"` // desktop | laptop — the box is desktop, every remote:* device is laptop
+	Kind  string `json:"kind"`  // desktop | laptop — the box is desktop, every remote:* device is laptop
 	State string `json:"state"` // up | away | asleep | draining | … (the node's own vocabulary) | "?" = unknown
 	Arch  string `json:"arch,omitempty"`
 	GPU   string `json:"gpu,omitempty"`
 	// Banner is the strip across the card: the game stream, or the open
 	// swap window (plan: "swap window / voice window / game stream render
 	// as a banner across the card from Node.Banner").
-	Banner string `json:"banner,omitempty"`
+	Banner string  `json:"banner,omitempty"`
 	PowerW float64 `json:"power_w,omitempty"`
 	// LastReport is the remote node's last self-report instant; zero for
 	// the box (it never goes away — it is the machine the dashboard runs on).
@@ -78,8 +78,8 @@ type Node struct {
 
 // Slot is one brain-slot cube on a node.
 type Slot struct {
-	ID       int    `json:"id"`
-	Reserved bool   `json:"reserved,omitempty"` // the chat slot (config/runtime.yaml chat_slot)
+	ID       int  `json:"id"`
+	Reserved bool `json:"reserved,omitempty"` // the chat slot (config/runtime.yaml chat_slot)
 	// Holder is the resolved name (see slotHolder): a lease holder, loopd's
 	// warm-map job, or "busy" when the engine says the slot is processing
 	// and nothing names it. Empty = idle. Never guessed.
@@ -105,7 +105,7 @@ type Bar struct {
 
 // Seg is one slice of a bar.
 type Seg struct {
-	Name string `json:"name"`
+	Name string  `json:"name"`
 	MB   float64 `json:"mb"`
 	// Hatched marks the unaccounted gap (measured − Σ segments), emitted
 	// only when positive and above the 512 MB noise floor (mv-6).
@@ -129,10 +129,10 @@ type Lease struct {
 // the type and its fields are fixed here because /api/machines carries it).
 type Wait struct {
 	ID       string `json:"id"`
-	Reason   string `json:"reason,omitempty"`   // e.g. "gpu 24 GB", "swap window", "game stream ends"
-	Behind   string `json:"behind,omitempty"`   // the holders it waits behind, for a slot wait
-	Kind     string `json:"kind,omitempty"`     // the waiter's lease kind
-	Position int    `json:"position"`           // 0-based place in the FIFO (the queue's own order)
+	Reason   string `json:"reason,omitempty"` // e.g. "gpu 24 GB", "swap window", "game stream ends"
+	Behind   string `json:"behind,omitempty"` // the holders it waits behind, for a slot wait
+	Kind     string `json:"kind,omitempty"`   // the waiter's lease kind
+	Position int    `json:"position"`         // 0-based place in the FIFO (the queue's own order)
 }
 
 // ---- probing --------------------------------------------------------------
@@ -146,6 +146,7 @@ type Prober struct {
 	HTTP         *http.Client // nil → http.DefaultClient; every probe sets its own deadline
 	ResourcedURL string       // broker: GET /state (devices, leases, queued, stream_active)
 	BrainURL     string       // the box's engine: GET /slots (JARVIS_BRAIN_URL, fallback ENGINE_URL)
+	BrainAuthKey string       // Bearer key for the box's Strata /slots; empty for llama.cpp
 	NVIDIAURL    string       // nvidia exporter: GET /metrics (nvidia_gpu_mem_used_mb and friends)
 	WarmURL      string       // loopd API base: GET /v1/overview (the slot→job warm map); "" = skip, never an error
 	// WarmTokenFile names loopd's bearer token (its /v1 routes sit behind
@@ -171,10 +172,12 @@ func (p Prober) client() *http.Client {
 // Machine panel's (dashboard.go): RESOURCED_URL and NVIDIA_EXPORTER_URL fall
 // back to the host loopback addresses, the brain URL to JARVIS_BRAIN_URL and
 // then ENGINE_URL (the dashboard container has no JARVIS_BRAIN_URL of its
-// own — ENGINE_URL is the brain there), the swap-window file to the jarvis
-// state dir, and the runtime/nodes configs to the deploy tree (services read
-// config only from there). LOOPD_URL is unset in the dashboard's env today,
-// so the warm probe stays skipped until it is configured.
+// own — ENGINE_URL is the brain there), and the brain's Bearer key to
+// ENGINE_AUTH_FILE (the same read-only mount as the Machine panel). The
+// swap-window file goes to the jarvis state dir, and the runtime/nodes configs
+// to the deploy tree (services read config only from there). LOOPD_URL is
+// unset in the dashboard's env today, so the warm probe stays skipped until
+// it is configured.
 func proberFromEnv() Prober {
 	home, _ := os.UserHomeDir()
 	stateDir := os.Getenv("JARVIS_STATE_DIR")
@@ -205,6 +208,7 @@ func proberFromEnv() Prober {
 		HTTP:          &http.Client{Timeout: probeTimeout},
 		ResourcedURL:  resourced,
 		BrainURL:      brain,
+		BrainAuthKey:  loadEngineAuthKey(os.Getenv("ENGINE_AUTH_FILE")),
 		NVIDIAURL:     nvidia,
 		WarmURL:       os.Getenv("LOOPD_URL"),
 		WarmTokenFile: tokenFile,
@@ -235,13 +239,14 @@ func (p Prober) resourcedState(ctx context.Context) (resources.State, map[string
 	return st, macNodesFromState([]byte(body)), nil
 }
 
-// engineSlots probes one engine's /slots (the box's by default; the remote
-// probes call probeEngineSlots directly with the node's own URL).
+// engineSlots probes the box engine's /slots with its configured Bearer key.
+// The remote probes call probeEngineSlots directly with the node's own URL,
+// so the local brain's credential is never forwarded to another host.
 func (p Prober) engineSlots(ctx context.Context, baseURL string) ([]slots.SlotInfo, error) {
 	if baseURL == "" {
 		return nil, errors.New("engine URL not configured")
 	}
-	return probeEngineSlots(ctx, p.client(), baseURL, probeTimeout)
+	return probeEngineSlotsAuth(ctx, p.client(), baseURL, p.BrainAuthKey, probeTimeout)
 }
 
 // gpuExporter reads the nvidia exporter's used/total VRAM and power.

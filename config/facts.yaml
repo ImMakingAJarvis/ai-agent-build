@@ -36,6 +36,8 @@ retired:
 allow:
   - config/facts.yaml
   - config/models.yaml
+  # review.yaml names the reviewer model ids; the local reviewer is the planner.default model
+  - config/review.yaml
   - notes/**
   - docs/work-board/**
   # setup_postgres.sh provisions the real postgres role and ~/.pgpass for
