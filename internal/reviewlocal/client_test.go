@@ -3,11 +3,13 @@ package reviewlocal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestClientChat(t *testing.T) {
@@ -105,6 +107,40 @@ func TestClientChat(t *testing.T) {
 		}
 		if reply.Content != "ok" {
 			t.Errorf("content = %q, want ok", reply.Content)
+		}
+	})
+
+	t.Run("stalled request", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(time.Second):
+			}
+		}))
+		defer server.Close()
+
+		client := Client{URL: server.URL, Model: "test-planner"}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		_, err := client.Chat(ctx, nil, nil, 14000)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Chat error = %v, want context deadline exceeded", err)
+		}
+	})
+
+	t.Run("oversized success", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"`)
+			fmt.Fprint(w, strings.Repeat("x", maxChatResponseBytes))
+			fmt.Fprint(w, `"}}]}`)
+		}))
+		defer server.Close()
+
+		client := Client{URL: server.URL, Model: "test-planner"}
+		_, err := client.Chat(context.Background(), nil, nil, 14000)
+		if err == nil || !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("Chat error = %v, want an oversized-reply error", err)
 		}
 	})
 }

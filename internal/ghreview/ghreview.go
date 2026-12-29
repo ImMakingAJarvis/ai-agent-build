@@ -41,6 +41,7 @@ type OpenPR struct {
 	Author  string
 	HeadSHA string
 	HeadRef string
+	BaseRef string
 	Fork    bool // head branch lives in another repository (a fork)
 	Labels  []string
 }
@@ -204,6 +205,7 @@ type ghPR struct {
 		} `json:"repo"`
 	} `json:"head"`
 	Base struct {
+		Ref  string `json:"ref"`
 		Repo struct {
 			FullName string `json:"full_name"`
 		} `json:"repo"`
@@ -230,6 +232,7 @@ func (c Client) ListOpenPRs(ctx context.Context) ([]OpenPR, error) {
 			Author:  g.User.Login,
 			HeadSHA: g.Head.SHA,
 			HeadRef: g.Head.Ref,
+			BaseRef: g.Base.Ref,
 			Fork:    g.Head.Repo.FullName != g.Base.Repo.FullName,
 		}
 		for _, l := range g.Labels {
