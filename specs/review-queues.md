@@ -1,14 +1,15 @@
 ---
 id: review-queues
 name: PR review queues (reviewers + five-minute check)
-summary: CPU-only cloud reviewers (sonnet, opus, fable) on the review.<model> queues, and the five-minute check that revives missing jobs.
+summary: CPU-only cloud reviewers (sonnet, opus, fable) on the review.<model> queues, the local reviewer on review.local (the planner engine, inside a planning window), and the five-minute check that revives missing jobs.
 group: agent
 kind: container
 status: active
-compose: [review-sonnet, review-opus, review-fable, review-sweep]
+compose: [review-sonnet, review-opus, review-fable, review-local, review-sweep]
 binaries: [cmd/review-worker, cmd/review-sweep, cmd/rev-seed]
 ports: ["— (no listener)"]
 docs: [docs/review-bot.md, docs/pr-review-build-plan.md, docs/event-driven.md]
+assumes: [planner.default]
 depends_on:
   - to: postgres
     why: "job store (dual/db mode)"
@@ -31,7 +32,7 @@ depends_on:
 ## Purpose
 
 The PR review queues build (docs/pr-review-build-plan.md). Three
-CPU-only containers run the claude CLI against the Anthropic API and
+CPU-only cloud containers run the claude CLI against the Anthropic API and
 review pull requests off `review.sonnet`, `review.opus`, `review.fable`
 (prefetch 1, manual ack, nack without requeue on error). `review-sweep`
 runs the five-minute check: it walks the review records, revives a
@@ -52,6 +53,20 @@ answer would. review-sweep no longer declares or consumes
 depth 0. CPU-only on purpose — a reviewer must never load the 27B
 onto the 4090; `TestComposeReviewNoGPU` in cmd/review-worker fails if a
 review service block in docker-compose.yml gains a GPU.
+
+**Local reviewer.** The local reviewer (`review-local`, queue `review.local`)
+runs the DeepSeek reviewer served by the planner engine
+(`PLANNER_ENGINE_URL`, `http://planner-engine:11437`, profile `planner`)
+which exists only inside a planning window; the worker waits for the window —
+the planner's planning-hold marker fresh and the engine answering `/health` —
+and never opens one, because the planner controller owns the brain swap. The
+model gets only the fixed tools in `internal/reviewlocal` (`list_dir`,
+`read_file`, `search`, `pr_diff`, `run_gate`, and `write_file`/`git_commit`
+behind a read-only switch the worker keeps on): no shell, no web tool, no HTTP
+client, no docker socket and no credential. The worker always posts the verdict
+itself with the review App's token (the bot path, even on a message with no
+mode), so the model never sees a token and a merge still goes through
+`merge_allow` and owner approval.
 
 **Bot mode (rvb-4).** When a review message carries `mode: "bot"` (rvb-5
 adds the field; a message without it keeps the old interactive path), the
@@ -77,9 +92,8 @@ empty-mode wrapper the `!review` chat command uses; the review-bot
 plugin (plg-12) requests every review in bot mode. The in-flight
 dedupe is unchanged: the same reviewer at the same unheld head
 publishes nothing and returns an empty job id. The `reviewer` setting
-`local` is not a review container today — a request for it maps to
-`sonnet` (queue, record and message) with the log line "local reviewer
-not available, using sonnet" until a local reviewer exists. A held bot
+`local` is served by `review-local` on `review.local`; the worker waits for
+the planner window rather than mapping the request to `sonnet`. A held bot
 request keeps its mode through `!review-release`: the released message
 carries it.
 
@@ -87,6 +101,10 @@ carries it.
 
 - Reviewers consume their queue; the sweep publishes jobs (same
   publisher as the review request path) and appends revival log lines.
+- `review-local` consumes `review.local`; a message that arrives with the window
+  closed is neither acked nor nacked — the worker waits (30 s poll, a log line
+  every 5 minutes) and, if it is stopped first, leaves the delivery unsettled
+  so the broker redelivers it.
 - The sweep's merge listener consumes `github.pull_request`
   (action=closed, merged=true, base=main) from the `events` exchange —
   the stream `cmd/github-bridge` publishes and
@@ -106,6 +124,10 @@ carries it.
 - `agent.env` (env_file): `ANTHROPIC_API_KEY`, the `PLANE_*` set.
   `review-sweep` also loads `discord.env` (`DISCORD_BOT_TOKEN`,
   `DISCORD_OWNER_ID`) — it reads the token from the environment.
+- `review-local` loads only `rabbitmq.env` (no `agent.env`, so no
+  `ANTHROPIC_API_KEY`), sets `PLANNER_ENGINE_URL=http://planner-engine:11437`,
+  mounts `~/.local/state/jarvis` for the planning-hold marker and the review App
+  dir read-only, and has no GPU, no docker socket and no push credential.
 - `RABBITMQ_URL`, `REVIEW_WORKTREE_BASE=/worktrees` (reviewers);
   `REVIEW_REPO=/var/lib/jarvis/repos/ai-agent-build.git` — the shared
   mainline store's bare mirror (J4); the binary defaults to the same
@@ -149,22 +171,24 @@ carries it.
 
 ## Deploy
 
-    docker compose build review-sonnet review-opus review-fable review-sweep
-    docker compose up -d review-sonnet review-opus review-fable review-sweep
+    docker compose build review-sonnet review-opus review-fable review-local review-sweep
+    docker compose up -d review-sonnet review-opus review-fable review-local review-sweep
 
 Confirm the running thing is the new one: fresh `Created` timestamps,
 the log line `review-worker: consuming review.<model> as <model>
 (prefetch=1, manual ack)`, that every container runs the image its tag
 points at now (below), and — per plan job 12a — `docker inspect`
-shows an empty `HostConfig.DeviceRequests` on all four containers.
+shows an empty `HostConfig.DeviceRequests` on all five containers.
 
-`review-sonnet`, `review-opus` and `review-fable` share ONE image name,
+`review-sonnet`, `review-opus`, `review-fable` and `review-local` share ONE image name,
 `jarvis/review-worker:local`, so a `docker compose build` moves the tag
-for all three at once while `docker compose up -d <svc>` recreates only
+for all four reviewer services at once while `docker compose up -d <svc>` recreates only
 the services you name. The ones you did not name keep running the older
 build, now unreachable by any tag — `docker images` then reports nothing
 about what they run, and only `docker inspect` shows it. Always build and
-up all four together, and check the image id afterwards.
+up all five services together, and check the image id afterwards.
+`jarvis-image-freshness -stale-only` is the drift check for the tag and
+container image ids.
 
 ## Verify live
 
@@ -179,17 +203,32 @@ ran `d2bf142c26f5` for four days while the tag moved to `97b6ba39e712`;
 the binaries happened to be identical, but nothing on the box said so):
 
     docker inspect jarvis-review-sonnet jarvis-review-opus jarvis-review-fable \
-      --format '{{.Name}} {{.Image}}'                    # the three reviewers
+      jarvis-review-local --format '{{.Name}} {{.Image}}'  # the four reviewers
     docker image inspect jarvis/review-worker:local --format 'tag {{.Id}}'
     docker inspect jarvis-review-sweep --format '{{.Name}} {{.Image}}'
     docker image inspect jarvis/review-sweep:local --format 'tag {{.Id}}'
 
-The ids must match per image — three reviewers against
+The ids must match per image — four reviewers against
 `review-worker:local`, the sweep against `review-sweep:local`. A
 container whose id is not the tag's is stale: recreate it with
 `docker compose up -d <svc>` (a `docker restart` keeps the old image).
 `jarvis-image-freshness -stale-only` reports the same drift as
 `container runs <id>, the tag is now <id>`.
+
+**Local reviewer — NOT VERIFIED LIVE until the first run.** The checks are:
+
+    docker inspect jarvis-review-local \
+      --format '{{.Name}} {{json .HostConfig.DeviceRequests}}'   # []
+    docker logs --tail 50 jarvis-review-local
+
+`docker logs` must show `review-worker: consuming review.local as <id>`.
+A request with the window closed must log `PR <n> waiting for the planning
+window` and leave the queue depth at 1 (`jarvis-mq queues | grep review.local`).
+Inside a window, the planner `/health` must answer at
+`http://planner-engine:11437/health`; a review request on a non-production test
+PR must end with a posted verdict, `last_verdict` and `last_reviewed_sha` on
+`pr-<n>.json`, and a Plane comment. These checks are not verified until that
+first run has happened.
 
 A healthy `review-sweep` is **completely silent** — not "quiet beyond
 its startup lines": `cmd/review-sweep/main.go` writes no startup line at
@@ -249,5 +288,9 @@ real merge the record's `settled_at` field still appears in
 
   A rising `Skipped` with `Handled=0` is a disabled plugin, not a
   broken one.
+- A review that arrives outside a window waits rather than failing; a review
+  that starts inside a window and loses the engine is nacked like a cloud
+  reviewer failure and revived by the five-minute check; the reviewer never
+  opens a window, so a request made at noon waits for the next one.
 - None yet: the services are defined but not brought up as of
   2026-11-19 (plan job 12 defers `docker compose up` to the merge).

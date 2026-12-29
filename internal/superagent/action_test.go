@@ -12,7 +12,7 @@ func TestParseActionClean(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseAction: %v", err)
 	}
-	if a.Tool != "shell" || argStr(a.Args, "cmd", "") != "go build ./..." {
+	if a.Tool != "shell" || actionArgStr(a.Args, "cmd", "") != "go build ./..." {
 		t.Fatalf("got %+v", a)
 	}
 }
@@ -27,8 +27,8 @@ Hmm, that was wrong.
 	if err != nil {
 		t.Fatalf("ParseAction: %v", err)
 	}
-	if argStr(a.Args, "cmd", "") != "right" {
-		t.Fatalf("want last block, got %q", argStr(a.Args, "cmd", ""))
+	if actionArgStr(a.Args, "cmd", "") != "right" {
+		t.Fatalf("want last block, got %q", actionArgStr(a.Args, "cmd", ""))
 	}
 }
 
@@ -45,13 +45,13 @@ func TestParseActionMissing(t *testing.T) {
 }
 
 func TestArgInt(t *testing.T) {
-	if got := argInt(mustArgs(`{"timeout": 30}`), "timeout", 120); got != 30 {
+	if got := actionArgInt(mustArgs(`{"timeout": 30}`), "timeout", 120); got != 30 {
 		t.Fatalf("timeout = %d", got)
 	}
-	if got := argInt(mustArgs(`{"timeout": "45"}`), "timeout", 120); got != 45 {
+	if got := actionArgInt(mustArgs(`{"timeout": "45"}`), "timeout", 120); got != 45 {
 		t.Fatalf("string timeout = %d", got)
 	}
-	if got := argInt(mustArgs(`{}`), "timeout", 120); got != 120 {
+	if got := actionArgInt(mustArgs(`{}`), "timeout", 120); got != 120 {
 		t.Fatalf("missing timeout = %d", got)
 	}
 }

@@ -49,7 +49,7 @@ func Specs() []ToolSpec {
 		{"write_file", `{"path": "...", "content": "..."} — create/overwrite a file in the work dir`},
 		{"list_dir", `{"path": "."} — list a directory`},
 		{"memory_search", `{"query": "...", "k": 5} — search the memory graph of past work`},
-		{"rabbitmq", `{"op":"publish|consume|peek|depth|caps|submit|listen|yield","queue":"flow.x","title":"...","instructions":"...","n":1,"capability":"image.describe","corr":"c1","input":{"path":"..."},"input-ref":"...","out-dir":"...","action":"wake|forward|notify","target":"...","wait-on":"c1","note":"..."} — events + capabilities (docs/event-driven.md): publish/consume/peek/depth on queues; caps lists the capability catalog; submit posts an envelope-v2 request to cap.<capability> (Result lands on the job's flow queue); listen attaches a switchboard listener; yield (job-backed runs) parks the run until its wait-on results arrive`},
+		{"rabbitmq", `{"op":"publish|consume|peek|depth|caps|submit|listen|yield","queue":"flow.x","title":"...","instructions":"...","n":1,"capability":"image.describe","corr":"c1","input":{"path":"..."},"input-ref":"...","out-dir":"...","action":"wake|forward|notify","target":"...","wait-on":"c1","note":"..."} — events + capabilities (docs/event-driven.md): publish/consume/peek/depth on queues; caps lists the capability catalog; submit posts an envelope-v2 request to cap.<capability> (Result lands on the job's flow queue); listen attaches a switchboard listener; yield (job-backed runs) writes continuation.md and parks the run until its wait-on results arrive; it needs wait-on, in-flight and next-steps (an empty In flight or Next steps is refused — invariant 8)`},
 		{"web_fetch", `{"url": "..."} — fetch a URL and return the first part of the body`},
 		{"step_done", `{"note": "..."} — this step is achieved; note how it was verified`},
 		{"replan", `{"reason": "..."} — the plan no longer fits; the planner runs again`},
@@ -101,7 +101,7 @@ func (t *Tools) Run(ctx context.Context, a Action) (string, error) {
 }
 
 func (t *Tools) runShell(ctx context.Context, a Action) (string, error) {
-	cmd := argStr(a.Args, "cmd", "")
+	cmd := actionArgStr(a.Args, "cmd", "")
 	if strings.TrimSpace(cmd) == "" {
 		return "", fmt.Errorf("shell needs a cmd")
 	}
@@ -109,7 +109,7 @@ func (t *Tools) runShell(ctx context.Context, a Action) (string, error) {
 		return "BLOCKED: " + reason, nil
 	}
 	timeout := defaultShellTimeout
-	if ms := time.Duration(argInt(a.Args, "timeout", int(defaultShellTimeout.Seconds()))) * time.Second; ms > 0 {
+	if ms := time.Duration(actionArgInt(a.Args, "timeout", int(defaultShellTimeout.Seconds()))) * time.Second; ms > 0 {
 		timeout = ms
 		if timeout > maxShellTimeout {
 			timeout = maxShellTimeout
@@ -137,7 +137,7 @@ func (t *Tools) runShell(ctx context.Context, a Action) (string, error) {
 }
 
 func (t *Tools) runRead(a Action) (string, error) {
-	path := argStr(a.Args, "path", "")
+	path := actionArgStr(a.Args, "path", "")
 	abs, reason, blocked := t.Guard.CheckPath(path)
 	if blocked {
 		return "BLOCKED: " + reason, nil
@@ -147,11 +147,11 @@ func (t *Tools) runRead(a Action) (string, error) {
 		return "", err
 	}
 	lines := strings.Split(string(b), "\n")
-	off := argInt(a.Args, "offset", 1)
+	off := actionArgInt(a.Args, "offset", 1)
 	if off < 1 {
 		off = 1
 	}
-	limit := argInt(a.Args, "limit", defaultReadLines)
+	limit := actionArgInt(a.Args, "limit", defaultReadLines)
 	if limit < 1 || limit > maxReadLines {
 		limit = defaultReadLines
 	}
@@ -167,12 +167,12 @@ func (t *Tools) runRead(a Action) (string, error) {
 }
 
 func (t *Tools) runWrite(a Action) (string, error) {
-	path := argStr(a.Args, "path", "")
+	path := actionArgStr(a.Args, "path", "")
 	abs, reason, blocked := t.Guard.CheckPath(path)
 	if blocked {
 		return "BLOCKED: " + reason, nil
 	}
-	content := argStr(a.Args, "content", "")
+	content := actionArgStr(a.Args, "content", "")
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return "", err
 	}
@@ -183,7 +183,7 @@ func (t *Tools) runWrite(a Action) (string, error) {
 }
 
 func (t *Tools) runList(a Action) (string, error) {
-	path := argStr(a.Args, "path", ".")
+	path := actionArgStr(a.Args, "path", ".")
 	abs, reason, blocked := t.Guard.CheckPath(path)
 	if blocked {
 		return "BLOCKED: " + reason, nil
@@ -211,11 +211,11 @@ func (t *Tools) runMemory(ctx context.Context, a Action) (string, error) {
 	if t.MemoryURL == "" {
 		return "memory search is disabled", nil
 	}
-	query := argStr(a.Args, "query", "")
+	query := actionArgStr(a.Args, "query", "")
 	if query == "" {
 		return "", fmt.Errorf("memory_search needs a query")
 	}
-	k := argInt(a.Args, "k", 5)
+	k := actionArgInt(a.Args, "k", 5)
 	if k < 1 || k > 10 {
 		k = 5
 	}
@@ -270,7 +270,7 @@ func saRandSuffix() string {
 // in-process form of the jarvis-mq CLI: the same queue libraries, the same
 // envelope, the same catalog file — reuse, not a fork.
 func (t *Tools) runMQ(ctx context.Context, a Action) (string, error) {
-	op := argStr(a.Args, "op", "")
+	op := actionArgStr(a.Args, "op", "")
 	switch op {
 	case "caps":
 		return t.runMQCaps()
@@ -286,7 +286,7 @@ func (t *Tools) runMQ(ctx context.Context, a Action) (string, error) {
 		return "", fmt.Errorf("rabbitmq op must be publish, consume, peek, depth, caps, submit, listen or yield (got %q)", op)
 	}
 
-	q := argStr(a.Args, "queue", "")
+	q := actionArgStr(a.Args, "queue", "")
 	if q == "" {
 		return "", fmt.Errorf("rabbitmq %s needs a queue", op)
 	}
@@ -299,10 +299,10 @@ func (t *Tools) runMQ(ctx context.Context, a Action) (string, error) {
 	switch op {
 	case "publish":
 		payload := map[string]string{}
-		if c := argStr(a.Args, "context", ""); c != "" {
+		if c := actionArgStr(a.Args, "context", ""); c != "" {
 			payload["context"] = c
 		}
-		if p := argStr(a.Args, "prompt", ""); p != "" {
+		if p := actionArgStr(a.Args, "prompt", ""); p != "" {
 			payload["prompt"] = p
 		}
 		m := queue.Message{
@@ -311,9 +311,9 @@ func (t *Tools) runMQ(ctx context.Context, a Action) (string, error) {
 			CreatedAt:    time.Now().UTC(),
 			Source:       "superagent",
 			Payload:      payload,
-			Kind:         argStr(a.Args, "kind", ""),
-			Title:        argStr(a.Args, "title", ""),
-			Instructions: argStr(a.Args, "instructions", ""),
+			Kind:         actionArgStr(a.Args, "kind", ""),
+			Title:        actionArgStr(a.Args, "title", ""),
+			Instructions: actionArgStr(a.Args, "instructions", ""),
 		}
 		if queue.IsFlowQueue(q) {
 			if err := conn.PublishFlow(ctx, q, m); err != nil {
@@ -326,7 +326,7 @@ func (t *Tools) runMQ(ctx context.Context, a Action) (string, error) {
 		}
 		return fmt.Sprintf("published %s → %s", m.ID, q), nil
 	case "consume", "peek":
-		n := argInt(a.Args, "n", 1)
+		n := actionArgInt(a.Args, "n", 1)
 		var (
 			msgs []queue.Message
 			err  error
@@ -426,7 +426,7 @@ func (t *Tools) runMQCaps() (string, error) {
 // flow queue (flow.$JARVIS_JOB_ID), which is what the switchboard's wake
 // listener (op=listen) and the yield (op=yield) key on.
 func (t *Tools) runMQSubmit(ctx context.Context, a Action) (string, error) {
-	capability := strings.TrimSpace(argStr(a.Args, "capability", ""))
+	capability := strings.TrimSpace(actionArgStr(a.Args, "capability", ""))
 	if capability == "" {
 		return "", fmt.Errorf("rabbitmq submit needs a capability (e.g. image.describe; op=caps lists them)")
 	}
@@ -434,7 +434,7 @@ func (t *Tools) runMQSubmit(ctx context.Context, a Action) (string, error) {
 		return "", fmt.Errorf("capability %q is not valid: a dotted path (image.generate) or a single word (echo), lowercase alphanumeric segments", capability)
 	}
 	jobID := os.Getenv("JARVIS_JOB_ID")
-	replyTo := strings.TrimSpace(argStr(a.Args, "reply-to", ""))
+	replyTo := strings.TrimSpace(actionArgStr(a.Args, "reply-to", ""))
 	if replyTo == "" {
 		if jobID != "" {
 			replyTo = "flow." + jobID
@@ -442,7 +442,7 @@ func (t *Tools) runMQSubmit(ctx context.Context, a Action) (string, error) {
 			replyTo = "flow.sa-" + strconv.FormatInt(time.Now().Unix(), 10) + "-" + saRandSuffix()
 		}
 	}
-	corr := strings.TrimSpace(argStr(a.Args, "corr", ""))
+	corr := strings.TrimSpace(actionArgStr(a.Args, "corr", ""))
 	if corr == "" {
 		corr = "sa-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	}
@@ -469,7 +469,7 @@ func (t *Tools) runMQSubmit(ctx context.Context, a Action) (string, error) {
 		}
 	}
 	var deadline *time.Time
-	if ds := argStr(a.Args, "deadline", ""); ds != "" {
+	if ds := actionArgStr(a.Args, "deadline", ""); ds != "" {
 		tm, err := queue.ParseDeadline(ds)
 		if err != nil {
 			return "", fmt.Errorf("rabbitmq submit deadline: %v", err)
@@ -486,11 +486,11 @@ func (t *Tools) runMQSubmit(ctx context.Context, a Action) (string, error) {
 		Capability:    capability,
 		ReplyTo:       replyTo,
 		CorrelationID: corr,
-		WakeJob:       argStr(a.Args, "wake-job", jobID),
+		WakeJob:       actionArgStr(a.Args, "wake-job", jobID),
 		Input:         input,
 		InputRefs:     refs,
-		OutDir:        argStr(a.Args, "out-dir", ""),
-		Location:      argStr(a.Args, "location", ""),
+		OutDir:        actionArgStr(a.Args, "out-dir", ""),
+		Location:      actionArgStr(a.Args, "location", ""),
 		Deadline:      deadline,
 	}
 	conn, err := queue.NewConn()
@@ -518,24 +518,29 @@ func (t *Tools) runMQSubmit(ctx context.Context, a Action) (string, error) {
 // lands on the queue, the switchboard wakes the job (action=wake),
 // republishes it (forward), or notifies Discord (notify).
 func (t *Tools) runMQListen(ctx context.Context, a Action) (string, error) {
-	q := strings.TrimSpace(argStr(a.Args, "queue", ""))
+	q := strings.TrimSpace(actionArgStr(a.Args, "queue", ""))
 	if q == "" {
 		return "", fmt.Errorf("rabbitmq listen needs a queue")
 	}
-	action := argStr(a.Args, "action", switchboard.ActionWake)
-	corr := strings.TrimSpace(argStr(a.Args, "corr", ""))
-	target := strings.TrimSpace(argStr(a.Args, "target", ""))
+	action := actionArgStr(a.Args, "action", switchboard.ActionWake)
+	corr := strings.TrimSpace(actionArgStr(a.Args, "corr", ""))
+	target := strings.TrimSpace(actionArgStr(a.Args, "target", ""))
 	l := switchboard.Listener{
-		ID:       "lsn-" + q + (func() string { if corr == "" { return "" }; return "-" + corr })() + "-" + strconv.FormatInt(time.Now().UnixNano(), 10) + "-" + saRandSuffix(),
-		Queue:    q,
-		Action:   action,
-		Timeout:  time.Duration(argInt(a.Args, "timeout", 0)) * time.Second,
-		TimeoutAction: argStr(a.Args, "timeout-action", ""),
-		CorrFilter: corr,
+		ID: "lsn-" + q + (func() string {
+			if corr == "" {
+				return ""
+			}
+			return "-" + corr
+		})() + "-" + strconv.FormatInt(time.Now().UnixNano(), 10) + "-" + saRandSuffix(),
+		Queue:         q,
+		Action:        action,
+		Timeout:       time.Duration(actionArgInt(a.Args, "timeout", 0)) * time.Second,
+		TimeoutAction: actionArgStr(a.Args, "timeout-action", ""),
+		CorrFilter:    corr,
 	}
 	switch action {
 	case switchboard.ActionWake:
-		jobID := argStr(a.Args, "job", os.Getenv("JARVIS_JOB_ID"))
+		jobID := actionArgStr(a.Args, "job", os.Getenv("JARVIS_JOB_ID"))
 		if jobID == "" {
 			return "", fmt.Errorf("rabbitmq listen action=wake needs a job (pass 'job' or run inside an agent job with JARVIS_JOB_ID set)")
 		}
@@ -553,7 +558,7 @@ func (t *Tools) runMQListen(ctx context.Context, a Action) (string, error) {
 	default:
 		return "", fmt.Errorf("rabbitmq listen action must be wake, forward or notify (got %q)", action)
 	}
-	if ds := argStr(a.Args, "timeout", ""); ds != "" && argInt(a.Args, "timeout", 0) == 0 {
+	if ds := actionArgStr(a.Args, "timeout", ""); ds != "" && actionArgInt(a.Args, "timeout", 0) == 0 {
 		if d, err := time.ParseDuration(ds); err == nil {
 			l.Timeout = d
 		}
@@ -607,7 +612,7 @@ func (t *Tools) runMQYield(a Action) (string, error) {
 	if jobID == "" {
 		return "", fmt.Errorf("rabbitmq yield needs an agent job (no JARVIS_JOB_ID in env) — submit + listen on a flow queue and consume the result instead")
 	}
-	waitOn := strings.TrimSpace(argStr(a.Args, "wait-on", ""))
+	waitOn := strings.TrimSpace(actionArgStr(a.Args, "wait-on", ""))
 	if waitOn == "" {
 		return "", fmt.Errorf("rabbitmq yield needs wait-on: the comma-separated correlation ids to wait for")
 	}
@@ -620,10 +625,13 @@ func (t *Tools) runMQYield(a Action) (string, error) {
 	if len(corrs) == 0 {
 		return "", fmt.Errorf("rabbitmq yield: wait-on has no ids")
 	}
-	note := strings.TrimSpace(argStr(a.Args, "note", ""))
+	note := strings.TrimSpace(actionArgStr(a.Args, "note", ""))
 	if note == "" {
 		return "", fmt.Errorf("rabbitmq yield needs a note: the continuation (what the woken round should do)")
 	}
+	inFlight := actionArgStr(a.Args, "in-flight", "")
+	nextSteps := actionArgStr(a.Args, "next-steps", "")
+	done := actionArgStr(a.Args, "done", "")
 	deadline := 2 * time.Hour // the round's default wait, like a brain yield
 	if raw, ok := argRaw(a.Args, "deadline"); ok {
 		switch v := raw.(type) {
@@ -645,7 +653,37 @@ func (t *Tools) runMQYield(a Action) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("rabbitmq yield: open job store: %v", err)
 	}
+	goal := ""
+	if job, getErr := st.Get(jobID); getErr == nil {
+		goal = job.Title
+	}
 	waitUntil := time.Now().Add(deadline)
+	content := map[string]string{
+		agentjob.SectionGoal:   goal,
+		agentjob.SectionDone:   done,
+		agentjob.SectionFlight: inFlight,
+		agentjob.SectionNext:   nextSteps,
+	}
+	md := agentjob.RenderContinuationMD(jobID, content)
+	inFlightOK, nextOK := agentjob.ContinuationMDFilled(md)
+	if !inFlightOK || !nextOK {
+		return "", fmt.Errorf(`rabbitmq yield refused: continuation.md needs the "In flight (corr ids)" and "Next steps" sections filled — pass in-flight and next-steps with the round's own words (invariant 8)`)
+	}
+	if err := os.WriteFile(st.ContinuationMDPath(jobID), []byte(md), 0o644); err != nil {
+		return "", fmt.Errorf("rabbitmq yield: write continuation.md: %v", err)
+	}
+	if err := st.WriteContinuation(&agentjob.Continuation{
+		JobID:      jobID,
+		Goal:       goal,
+		WaitOn:     corrs,
+		WaitUntil:  waitUntil.Format(time.RFC3339),
+		Note:       note,
+		At:         time.Now().UTC().Format(time.RFC3339),
+		RoundCount: 1,
+		LastDriver: "superagent",
+	}); err != nil {
+		return "", fmt.Errorf("rabbitmq yield: write continuation sidecar: %v", err)
+	}
 	if err := st.Yield(jobID, corrs, waitUntil, note); err != nil {
 		return "", fmt.Errorf("rabbitmq yield: %v", err)
 	}
@@ -663,7 +701,7 @@ func sortedArgKeys(m map[string]string) []string {
 }
 
 func (t *Tools) runFetch(ctx context.Context, a Action) (string, error) {
-	url := argStr(a.Args, "url", "")
+	url := actionArgStr(a.Args, "url", "")
 	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
 		return "", fmt.Errorf("web_fetch needs an http(s) url")
 	}
