@@ -38,7 +38,10 @@ seed `config/improve-backlog.md` and the LIVE backlog
 `~/.local/share/jarvis/improve/backlog.md`, which refill runs append to
 directly (no PR, no merge wait). The slug becomes the job id
 `improve-<slug>`; the job store is the claim ledger (a done job's id is
-never re-queued).
+never re-queued). The floor counts only idle runs: an active job must have
+both the `improve` tag and `class=background`. Approved planning and
+verification jobs may also carry that tag, but they are real work and do
+not satisfy the floor.
 
 Consumed entries do not stay in the live file: an archive pass moves them
 to `~/.local/share/jarvis/improve/backlog-archive.md` (first pass
