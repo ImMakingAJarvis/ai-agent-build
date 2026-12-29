@@ -17,7 +17,6 @@ cmd/resourced/priority_test.go:users
 cmd/resourced/window_test.go:users
 cmd/resourced/swapjournal_test.go:users
 # comments in the chat/discord/resourced daemons that name the default
-config/review.yaml:retired:qwen3.8-27b
 docker-compose.yml:brain.model
 docker-compose.yml:executor.local
 docker-compose.yml:planner.default
