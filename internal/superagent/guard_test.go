@@ -111,6 +111,9 @@ func TestGuardBlocksInfrastructure(t *testing.T) {
 		{"curl --unix-socket /var/run/docker.sock http://x/containers/json", "the docker socket is not allowed from a round"},
 		{"jarvis-jobs finish j1", "a round yields through the rabbitmq tool, not by hand (invariant 8)"},
 		{"echo x > $JARVIS_DATA_DIR/jobs/j1/state.json", "writing into the job store is not allowed from a round"},
+		{"echo x 2>&1 | tee /var/lib/jarvis/engine/key", "writing into the job store is not allowed from a round"},
+		{"cd /var/lib/jarvis/trees/repo/j1 && rm $JARVIS_DATA_DIR/jobs/j1/state.json", "writing into the job store is not allowed from a round"},
+		{"echo x > /var/lib/jarvis/trees/../jobs/j1/state.json", "writing into the job store is not allowed from a round"},
 	}
 	for _, tc := range blocked {
 		reason, blocked := g.CheckCommand(tc.command)
@@ -128,6 +131,10 @@ func TestGuardBlocksInfrastructure(t *testing.T) {
 		"jarvis-jobs show j1",
 		"cat /run/loopd/token",
 		"jarvis-mq inbox brain",
+		"cd /var/lib/jarvis/trees/repo/j1 && go test ./... 2>&1",
+		"go test ./... > /var/lib/jarvis/trees/repo/j1/out.txt",
+		"cp /var/lib/jarvis/trees/repo/j1/a.go b.go",
+		"cat $JARVIS_DATA_DIR/jobs/j1/job.json 2>/dev/null",
 	}
 	for _, command := range allowed {
 		if reason, blocked := g.CheckCommand(command); blocked {

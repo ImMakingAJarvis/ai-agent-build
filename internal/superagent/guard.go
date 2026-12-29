@@ -41,6 +41,29 @@ var blockedPatterns = []struct {
 	{regexp.MustCompile(`\bsudo\b.*\b(rm|mkfs|dd|reboot|shutdown)\b`), "destructive sudo is not allowed"},
 }
 
+// treesRoot holds the per-job worktrees (specs/jarvis-worktree.md). It sits
+// next to the job store but is where a round does its work.
+const treesRoot = "/var/lib/jarvis/trees"
+
+var (
+	storeWrite     = regexp.MustCompile(`(>|tee\s|rm\s|mv\s|cp\s|sed\s+-i|truncate\s|chmod\s)`)
+	treePath       = regexp.MustCompile(regexp.QuoteMeta(treesRoot) + `/[^\s;|&]*`)
+	harmlessOutput = regexp.MustCompile(`[0-9&]?>{1,2}\s*(&[0-9-]|/dev/null\b)`)
+)
+
+// storeScan returns cmd without the parts that look like a job-store write but
+// are not one: paths inside a worktree, and redirects such as 2>&1 or
+// >/dev/null. A worktree path that climbs out with ".." is kept.
+func storeScan(cmd string) string {
+	cmd = treePath.ReplaceAllStringFunc(cmd, func(p string) string {
+		if strings.HasPrefix(filepath.Clean(p), treesRoot+"/") {
+			return "tree"
+		}
+		return p
+	})
+	return harmlessOutput.ReplaceAllString(cmd, " ")
+}
+
 // CheckCommand vets a shell command. It returns the block reason and true
 // when the command must not run.
 func (g *Guard) CheckCommand(cmd string) (string, bool) {
@@ -61,10 +84,10 @@ func (g *Guard) CheckCommand(cmd string) (string, bool) {
 		}
 		dir = filepath.Join(home, ".local", "share", "jarvis")
 	}
-	storeWrite := regexp.MustCompile(`(>|>>|tee\s|rm\s|mv\s|cp\s|sed\s+-i|truncate\s|chmod\s)`)
-	if (strings.Contains(c, dir) || strings.Contains(c, "/var/lib/jarvis") ||
-		strings.Contains(c, "$JARVIS_DATA_DIR") || strings.Contains(c, "${JARVIS_DATA_DIR}")) &&
-		storeWrite.MatchString(c) {
+	sc := storeScan(c)
+	if (strings.Contains(sc, dir) || strings.Contains(sc, "/var/lib/jarvis") ||
+		strings.Contains(sc, "$JARVIS_DATA_DIR") || strings.Contains(sc, "${JARVIS_DATA_DIR}")) &&
+		storeWrite.MatchString(sc) {
 		return "writing into the job store is not allowed from a round", true
 	}
 	// Recursive rm of an absolute path outside the work dir: the classic
