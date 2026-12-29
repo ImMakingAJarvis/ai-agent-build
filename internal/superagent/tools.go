@@ -629,9 +629,9 @@ func (t *Tools) runMQYield(a Action) (string, error) {
 	if note == "" {
 		return "", fmt.Errorf("rabbitmq yield needs a note: the continuation (what the woken round should do)")
 	}
-	inFlight := argStr(a.Args, "in-flight", "")
-	nextSteps := argStr(a.Args, "next-steps", "")
-	done := argStr(a.Args, "done", "")
+	inFlight := actionArgStr(a.Args, "in-flight", "")
+	nextSteps := actionArgStr(a.Args, "next-steps", "")
+	done := actionArgStr(a.Args, "done", "")
 	deadline := 2 * time.Hour // the round's default wait, like a brain yield
 	if raw, ok := argRaw(a.Args, "deadline"); ok {
 		switch v := raw.(type) {
