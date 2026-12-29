@@ -9,13 +9,13 @@ import (
 
 func TestPlannerEntryRefusesPlanningWindow(t *testing.T) {
 	reg := &registry.File{Models: []registry.Model{{
-		ID:      "deepseek-v4.1-flash-1214-q2",
+		ID:      "test-planning-model",
 		Enabled: true,
 		Roles:   []string{"planner", "executor"},
 		Window:  registry.WindowPlanning,
 	}}}
 
-	_, err := plannerEntry(reg, "deepseek-v4.1-flash-1214-q2")
+	_, err := plannerEntry(reg, "test-planning-model")
 	if err == nil || !strings.Contains(err.Error(), "planning window") {
 		t.Fatalf("plannerEntry err = %v, want a planning-window refusal", err)
 	}
@@ -23,16 +23,16 @@ func TestPlannerEntryRefusesPlanningWindow(t *testing.T) {
 
 func TestPlannerEntryAllowsResidentPlanner(t *testing.T) {
 	reg := &registry.File{Models: []registry.Model{{
-		ID:      "mistral-5-nano",
+		ID:      "test-resident-model",
 		Enabled: true,
 		Roles:   []string{"planner", "executor"},
 	}}}
 
-	m, err := plannerEntry(reg, "mistral-5-nano")
+	m, err := plannerEntry(reg, "test-resident-model")
 	if err != nil {
 		t.Fatalf("plannerEntry: %v", err)
 	}
-	if m.ID != "mistral-5-nano" {
+	if m.ID != "test-resident-model" {
 		t.Fatalf("model ID = %q", m.ID)
 	}
 }

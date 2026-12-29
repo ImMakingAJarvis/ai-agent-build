@@ -1,4 +1,4 @@
-// Package reviewlocal is the offline PR reviewer: an OpenAI-compatible chat client for the planner engine and a fixed, worktree-confined tool set. There is no shell, no HTTP client and no web tool here.
+// Package reviewlocal is the offline PR reviewer: an OpenAI-compatible chat client for the planner engine and a fixed, worktree-confined tool set. There is no shell or web tool here.
 package reviewlocal
 
 import (
@@ -50,6 +50,23 @@ type Client struct {
 	URL   string
 	Model string
 	Key   string
+	// HTTP is nil by default and means a plain client. Without a Timeout of
+	// its own it gets chatRequestTimeout.
+	HTTP *http.Client
+}
+
+// httpClient returns the injected client, or a default one. A client without
+// its own timeout gets chatRequestTimeout, so every request stays bounded; the
+// injected client is copied, never changed.
+func (c Client) httpClient() *http.Client {
+	var hc http.Client
+	if c.HTTP != nil {
+		hc = *c.HTTP
+	}
+	if hc.Timeout == 0 {
+		hc.Timeout = chatRequestTimeout
+	}
+	return &hc
 }
 
 func (c Client) Chat(ctx context.Context, msgs []Message, tools []any, maxTokens int) (Reply, error) {
@@ -70,7 +87,7 @@ func (c Client) Chat(ctx context.Context, msgs []Message, tools []any, maxTokens
 	if c.Key != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Key)
 	}
-	resp, err := (&http.Client{Timeout: chatRequestTimeout}).Do(req)
+	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return Reply{}, err
 	}
