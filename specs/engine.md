@@ -44,8 +44,10 @@ with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
   scrapes `jarvis-engine:8080` with the key and token-ledger folds the
   counters.
 - `strata status --json` (inside the container) shows `work.slots_effective` and per-slot `held_tokens`; the startup banner's "answers one request at a time, --parallel N is not used" is stale.
-- No `/slots` (llama.cpp-specific): the dashboard's active-slots panel
-  is empty under Strata (its client swallows the error).
+- `GET /slots` — Bearer key required (verified live 2026-12-28: 200 with the
+  configured key, 401 without it). The dashboard's Machines view sends the
+  `ENGINE_AUTH_FILE` key for the box engine; remote-node probes stay
+  unauthenticated.
 - No `/api/ps` either (verified live 2026-12-13: 404), and nothing loads
   or unloads a model from a client — the one model is loaded when the
   container starts. `/v1/models` is the only "what is loaded" probe, and

@@ -521,9 +521,18 @@ func holdCounts(jobs []agentjob.Job) machineHold {
 // caller with its own transport (the Server's, which tests swap) stays
 // usable from a package-level probe.
 func getProbeBody(ctx context.Context, hc *http.Client, url string) (string, error) {
+	return getProbeBodyAuth(ctx, hc, url, "")
+}
+
+// getProbeBodyAuth is getProbeBody with an optional Bearer token. Strata's
+// /slots is Bearer-gated; an empty token leaves the llama.cpp probes unchanged.
+func getProbeBodyAuth(ctx context.Context, hc *http.Client, url, token string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	res, err := hc.Do(req)
 	if err != nil {
@@ -566,26 +575,7 @@ func loadEngineAuthKey(path string) string {
 func (s *Server) getBodyAuth(url, token string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return "", err
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	res, err := s.httpClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("GET %s: status %d", url, res.StatusCode)
-	}
-	b, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
+	return getProbeBodyAuth(ctx, s.httpClient, url, token)
 }
 
 // probeEngine asks one engine's /v1/models for its loaded model. The brain
@@ -888,9 +878,15 @@ func probeResourcedState(ctx context.Context, hc *http.Client, baseURL string, t
 // /v1/models it says whether a round is actually decoding, not just that the
 // engine is up; the Machines view uses it per node.
 func probeEngineSlots(ctx context.Context, hc *http.Client, baseURL string, timeout time.Duration) ([]slots.SlotInfo, error) {
+	return probeEngineSlotsAuth(ctx, hc, baseURL, "", timeout)
+}
+
+// probeEngineSlotsAuth is the Strata form of probeEngineSlots: the box's
+// configured Bearer key is sent only to that engine, never to a remote node.
+func probeEngineSlotsAuth(ctx context.Context, hc *http.Client, baseURL, token string, timeout time.Duration) ([]slots.SlotInfo, error) {
 	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	body, err := getProbeBody(pctx, hc, baseURL+"/slots")
+	body, err := getProbeBodyAuth(pctx, hc, baseURL+"/slots", token)
 	if err != nil {
 		return nil, err
 	}
