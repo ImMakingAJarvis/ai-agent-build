@@ -11,6 +11,9 @@ type fakeBox struct {
 	now       time.Time
 	disabled  bool
 	pending   int
+	reviews   int
+	batch     int
+	cooldown  time.Duration
 	rounds    int
 	roundsErr error
 	chatAt    time.Time
@@ -28,15 +31,17 @@ type fakeBox struct {
 	records   []Record
 }
 
-func (f *fakeBox) Now() time.Time              { return f.now }
-func (f *fakeBox) Disabled() bool              { return f.disabled }
-func (f *fakeBox) Pending() int                { return f.pending }
-func (f *fakeBox) BrainRounds() (int, error)   { return f.rounds, f.roundsErr }
-func (f *fakeBox) ChatSince(t time.Time) bool  { return f.chatAt.After(t) }
-func (f *fakeBox) Window() (WindowInfo, error) { return f.win, nil }
-func (f *fakeBox) RunNow() bool                { return f.button }
-func (f *fakeBox) ConsumeRunNow()              { f.button = false }
-func (f *fakeBox) Hold(on bool)                { f.hold = on }
+func (f *fakeBox) Now() time.Time                { return f.now }
+func (f *fakeBox) Disabled() bool                { return f.disabled }
+func (f *fakeBox) Pending() int                  { return f.pending }
+func (f *fakeBox) Reviews() (int, int)           { return f.reviews, f.batch }
+func (f *fakeBox) ReviewCooldown() time.Duration { return f.cooldown }
+func (f *fakeBox) BrainRounds() (int, error)     { return f.rounds, f.roundsErr }
+func (f *fakeBox) ChatSince(t time.Time) bool    { return f.chatAt.After(t) }
+func (f *fakeBox) Window() (WindowInfo, error)   { return f.win, nil }
+func (f *fakeBox) RunNow() bool                  { return f.button }
+func (f *fakeBox) ConsumeRunNow()                { f.button = false }
+func (f *fakeBox) Hold(on bool)                  { f.hold = on }
 func (f *fakeBox) OpenWindow(string, int) error {
 	f.calls = append(f.calls, "open")
 	if f.openErr == nil {
@@ -223,6 +228,68 @@ func TestRecoverClosesAWindowLeftOpen(t *testing.T) {
 	c.Recover(DefaultSettings())
 	if f.win.Open || c.St.Phase != Idle || c.St.LastNightAttempt == "" {
 		t.Fatalf("%+v %+v", f.win, c.St)
+	}
+}
+
+func TestReviewsOpenWindow(t *testing.T) {
+	c, f := newTest(night.Add(12 * time.Hour))
+	f.pending, f.reviews, f.batch, f.cooldown = 0, 9, 10, 60*time.Minute
+	tick(c, f, 3)
+	if len(f.calls) != 0 {
+		t.Fatal("opened below the review batch")
+	}
+	f.reviews = 10
+	tick(c, f, 2) // open the window, then start the engine
+	if c.St.Phase != Running || c.St.Reason != reviewReason || c.St.Serving != reviewReason || f.planning {
+		t.Fatalf("phase %s reason %s serving %s planning %v", c.St.Phase, c.St.Reason, c.St.Serving, f.planning)
+	}
+	f.reviews = 0
+	tick(c, f, 1)
+	if c.St.Phase != Idle || f.win.Open || len(f.records) != 1 || f.records[0].Outcome != "done" || f.planning {
+		t.Fatalf("not closed cleanly: %+v %+v planning %v", c.St, f.records, f.planning)
+	}
+}
+
+func TestReviewsAtNight(t *testing.T) {
+	c, f := newTest(night)
+	f.pending, f.reviews, f.batch = 0, 1, 10
+	tick(c, f, 2)
+	if c.St.Phase != Running || c.St.Reason != "night" || c.St.Serving != reviewReason || f.planning {
+		t.Fatalf("phase %s reason %s serving %s planning %v", c.St.Phase, c.St.Reason, c.St.Serving, f.planning)
+	}
+	f.reviews = 0
+	tick(c, f, 1)
+	if c.St.Serving != "plans" || !f.planning {
+		t.Fatalf("did not start plans after reviews drained: serving %s planning %v", c.St.Serving, f.planning)
+	}
+	f.pending = 0
+	tick(c, f, 1)
+	if c.St.Phase != Idle || len(f.records) != 1 || f.records[0].Outcome != "done" {
+		t.Fatalf("not closed cleanly: %+v %+v", c.St, f.records)
+	}
+}
+
+func TestReviewCooldown(t *testing.T) {
+	c, f := newTest(night.Add(12 * time.Hour))
+	f.pending, f.reviews, f.batch, f.cooldown = 0, 10, 10, 60*time.Minute
+	tick(c, f, 2)
+	if c.St.Phase != Running {
+		t.Fatalf("phase %s", c.St.Phase)
+	}
+	f.chatAt = f.now
+	tick(c, f, 1)
+	if c.St.Phase != Idle || c.St.ReviewNotBefore.IsZero() || len(f.records) != 1 || f.records[0].Outcome != "preempted" {
+		t.Fatalf("preemption did not set cooldown: %+v %+v", c.St, f.records)
+	}
+	calls := len(f.calls)
+	tick(c, f, 3)
+	if len(f.calls) != calls {
+		t.Fatal("opened again during review cooldown")
+	}
+	f.now = f.now.Add(61 * time.Minute)
+	tick(c, f, 1)
+	if len(f.calls) == calls || c.St.Phase != StartingEngine || c.St.Reason != reviewReason {
+		t.Fatalf("did not reopen after cooldown: phase %s calls %v", c.St.Phase, f.calls)
 	}
 }
 

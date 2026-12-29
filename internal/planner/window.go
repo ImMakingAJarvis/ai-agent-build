@@ -30,8 +30,9 @@ const (
 	brainWait    = 30 * time.Minute // for a running brain round to finish
 	engineWait   = 40 * time.Minute // for the model to load
 	abandonRetry = 10 * time.Minute // after chat or another window came first
-	chatQuiet    = 10 * time.Minute // a night window needs this long without chat
+	chatQuiet    = 10 * time.Minute // a night or review window needs this long without chat
 	maxUnhealthy = 12               // engine probes failed in a row (4 minutes); it restarts itself after a crash
+	reviewReason = "reviews"
 )
 
 // Phases of a window.
@@ -47,11 +48,13 @@ const (
 // State is the controller's memory; it survives a restart.
 type State struct {
 	Phase            string    `json:"phase"`
-	Reason           string    `json:"reason,omitempty"` // night | button
+	Reason           string    `json:"reason,omitempty"`  // night | button | reviews
+	Serving          string    `json:"serving,omitempty"` // reviews | plans
 	StartedAt        time.Time `json:"started_at,omitzero"`
 	PhaseSince       time.Time `json:"phase_since,omitzero"`
 	LastNightAttempt string    `json:"last_night_attempt,omitempty"` // YYYY-MM-DD
 	NotBefore        time.Time `json:"not_before,omitzero"`
+	ReviewNotBefore  time.Time `json:"review_not_before,omitzero"`
 	PlansBefore      int       `json:"plans_before"`
 	Outcome          string    `json:"outcome,omitempty"` // done | timeout | preempted | error
 	Error            string    `json:"error,omitempty"`
@@ -78,14 +81,16 @@ type Record struct {
 // return an error (or true for ChatSince): it then reads as "not safe".
 type Box interface {
 	Now() time.Time
-	Disabled() bool              // the kill switch file
-	Pending() int                // work waiting for the engine, the one in progress included
-	BrainRounds() (int, error)   // local rounds on the brain
-	ChatSince(t time.Time) bool  // the owner wrote to Jarvis after t
-	Window() (WindowInfo, error) // the open swap window
-	RunNow() bool                // the button was pressed
-	ConsumeRunNow()              //
-	Hold(on bool)                // the marker that keeps new rounds away and the window open
+	Disabled() bool                // the kill switch file
+	Pending() int                  // work waiting for the engine, the one in progress included
+	Reviews() (ready, batch int)   // ready PRs from queue.json; batch opens a review window by itself
+	ReviewCooldown() time.Duration // how long a cut-short review window suppresses another
+	BrainRounds() (int, error)     // local rounds on the brain
+	ChatSince(t time.Time) bool    // the owner wrote to Jarvis after t
+	Window() (WindowInfo, error)   // the open swap window
+	RunNow() bool                  // the button was pressed
+	ConsumeRunNow()                //
+	Hold(on bool)                  // the marker that keeps new rounds away and the window open
 	OpenWindow(reason string, minutes int) error
 	CloseWindow(reason string) error // returns when the brain is back; no-op when the window is not ours
 	EngineReady() bool
@@ -143,7 +148,8 @@ func (c *Controller) wait(s Settings, off bool) {
 	c.St.Note = ""
 	now, button := c.Box.Now(), c.Box.RunNow()
 	pending := c.Box.Pending()
-	if pending == 0 {
+	ready, batch := c.Box.Reviews()
+	if pending == 0 && ready == 0 {
 		if button {
 			c.Box.ConsumeRunNow()
 			c.Box.Notify("planning: nothing to plan")
@@ -156,13 +162,16 @@ func (c *Controller) wait(s Settings, off bool) {
 	}
 	reason := "button"
 	if !button {
-		if !InNight(s, now) || c.St.LastNightAttempt == now.Format(time.DateOnly) {
+		if ready > 0 && batch > 0 && ready >= batch && !now.Before(c.St.ReviewNotBefore) {
+			reason = reviewReason
+		} else if InNight(s, now) && c.St.LastNightAttempt != now.Format(time.DateOnly) {
+			reason = "night"
+		} else {
 			return
 		}
-		reason = "night"
 	}
 	c.St = State{Phase: WaitingBrain, Reason: reason, StartedAt: now, PhaseSince: now,
-		PlansBefore: pending, LastNightAttempt: c.St.LastNightAttempt}
+		PlansBefore: pending, LastNightAttempt: c.St.LastNightAttempt, ReviewNotBefore: c.St.ReviewNotBefore}
 	c.Box.Hold(true)
 	c.waitBrain(s, off)
 }
@@ -174,9 +183,9 @@ func (c *Controller) waitBrain(s Settings, off bool) {
 		return
 	}
 	// A press of the button is a decision to stop chat; only a message sent
-	// after it counts. At night the box must have been quiet for a while.
+	// after it counts. Night and review windows need a quiet box first.
 	since := c.St.StartedAt
-	if c.St.Reason == "night" {
+	if c.St.Reason != "button" {
 		since = now.Add(-chatQuiet)
 	}
 	w, err := c.Box.Window()
@@ -221,7 +230,13 @@ func (c *Controller) startEngine(s Settings, off bool) {
 	if c.Box.EngineReady() {
 		c.phase(Running)
 		c.St.Note = ""
-		c.Box.StartPlans()
+		ready, _ := c.Box.Reviews()
+		if c.St.Reason != reviewReason && ready == 0 {
+			c.St.Serving = "plans"
+			c.Box.StartPlans()
+		} else {
+			c.St.Serving = reviewReason
+		}
 		return
 	}
 	if c.Box.Now().Sub(c.St.PhaseSince) > engineWait {
@@ -239,6 +254,19 @@ func (c *Controller) run(s Settings, off bool) {
 	} else if c.St.unhealthy++; c.St.unhealthy >= maxUnhealthy {
 		c.fail("the planner engine stopped answering")
 		c.close(s)
+		return
+	}
+	if c.St.Serving == reviewReason {
+		ready, _ := c.Box.Reviews()
+		if ready == 0 {
+			if c.St.Reason == reviewReason {
+				c.St.Outcome = "done"
+				c.close(s)
+			} else {
+				c.St.Serving = "plans"
+				c.Box.StartPlans()
+			}
+		}
 		return
 	}
 	if c.Box.Pending() == 0 {
@@ -283,6 +311,10 @@ func (c *Controller) close(s Settings) {
 	now := c.Box.Now()
 	if c.St.Outcome == "" {
 		c.St.Outcome = "done"
+	}
+	c.St.Serving = ""
+	if c.St.Reason == reviewReason && c.St.Outcome != "done" {
+		c.St.ReviewNotBefore = now.Add(c.Box.ReviewCooldown())
 	}
 	r := Record{Reason: c.St.Reason, StartedAt: c.St.StartedAt.Format(time.RFC3339), EndedAt: now.Format(time.RFC3339),
 		Minutes:     float64(int(now.Sub(c.St.StartedAt).Minutes()*10)) / 10,
@@ -331,7 +363,7 @@ func (c *Controller) markNight(now time.Time) {
 
 func (c *Controller) idle(note string) {
 	c.Box.Hold(false)
-	c.St = State{Phase: Idle, LastNightAttempt: c.St.LastNightAttempt, Note: note}
+	c.St = State{Phase: Idle, LastNightAttempt: c.St.LastNightAttempt, ReviewNotBefore: c.St.ReviewNotBefore, Note: note}
 }
 
 func (c *Controller) phase(p string) { c.St.Phase, c.St.PhaseSince = p, c.Box.Now() }
