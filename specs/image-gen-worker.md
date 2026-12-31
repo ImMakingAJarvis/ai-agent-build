@@ -28,6 +28,11 @@ seed, size and time. `jarvis-photo` forwards `!photo` jobs to it.
 ## Interfaces
 
 - Consumes `cap.image.generate`; reply on the request's flow queue.
+- Optional `model` input: `zimage` or `klein`; any other value is an error.
+  With neither `model` nor `refs`, the request still uses Z-Image. With
+  `refs` and no explicit `model`, the existing Klein routing is retained.
+- Optional `seed` input: an integer (JSON numbers, Go integers, or a decimal
+  string); it is forwarded only when present and valid.
 
 ## Configuration
 
@@ -50,10 +55,11 @@ Queue a photo (`!photo a blue square` or `jarvis-jobs add ... -tags photo
 
 ## Failure modes
 
-- A message without a prompt burns its retry budget and dead-letters (by
-  design). At the budget the SDK publishes a terminal error Result to the
-  request's ReplyTo before dead-lettering, so the waiting forwarder fails
-  with the real reason instead of timing out on silence.
+- A message without a prompt, with an unknown `model`, or with a non-integer
+  `seed` burns its retry budget and dead-letters (by design). At the budget
+  the SDK publishes a terminal error Result to the request's ReplyTo before
+  dead-lettering, so the waiting forwarder fails with the real reason instead
+  of timing out on silence.
 - The art service refuses with "not enough free VRAM … (waited 90s for
   the brain to go idle)" when a generation is consumed while the brain is
   still up — e.g. a worker holding a GPU lease granted in an earlier
