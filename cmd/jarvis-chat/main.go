@@ -5,7 +5,8 @@
 // On each owner DM it:
 //  1. Adds a 👀 reaction and starts typing (refreshed every 8 s).
 //  2. Calls the brain with a short system prompt, status line, and
-//     conversation history (last 10 turns, ≤3000 words).
+//     conversation history (the last N messages, ≤3000 words; N defaults
+//     to 20 and is set by JARVIS_CHAT_HISTORY_MESSAGES).
 //  3. Replies with Notify.
 //  4. If no answer after 20 s, sends a busy notice.
 //  5. Gives up after 4 minutes with a timeout message.
@@ -58,8 +59,8 @@ const (
 	// Maximum conversation history in words.
 	maxHistoryWords = 3000
 
-	// Maximum number of recent turns to include.
-	maxTurns = 10
+	// Default maximum number of recent conversation messages to include.
+	maxHistoryMessages = 20
 
 	// Default model for chat.
 	defaultModel = "jarvis-brain"

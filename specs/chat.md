@@ -59,6 +59,10 @@ into the message before classification, so the owner waits for one answer.
 `!build`/`!fix` with an attachment get the saved path appended to the job
 body (the round re-analyzes it with `jarvis-mq call image.describe`).
 
+The brain context includes at most `JARVIS_CHAT_HISTORY_MESSAGES` recent
+messages per owner (default 20), still capped at 3000 words. Pruning keeps
+complete user/assistant pairs so roles cannot be shifted.
+
 **Multi-user (mu-5, docs/multi-user.md §4).** One process, N Discord
 clients: every user in `~/.local/share/jarvis/users.json` whose record
 carries `bot.secret` gets their own bot, the token read from the secrets
@@ -92,6 +96,9 @@ through the primary bot (nathan's, else the first running).
 - Publishes `image.describe` capability requests on `cap.image.describe`
   and waits for the Result on RabbitMQ's direct reply queue
   (`internal/hermes.CallCapability`, 90 s budget per DM).
+- The existing scoped memory RAG search also covers the memory service's
+  `chat` source: owner-scoped Discord entries are available to the same
+  brain prompt without another model call or a separate context dump.
 - **Presence lease on resourced** (plan machines-view, card mv-6): one
   long-lived gpu lease taken at start (`cmd/jarvis-chat/lease.go`, holder
   `jarvis-chat`, 0 MB — chat runs on the engine's reserved chat slot, not
@@ -150,6 +157,8 @@ through the primary bot (nathan's, else the first running).
   `FALLBACK_ENGINE_URL`, `FALLBACK_MODEL`,
   `MEMORY_URL`, `JARVIS_REDIS`, `RABBITMQ_URL`, `ART_URL`,
   `ART_GALLERY_URL` (must be the LAN IP), `DASHBOARD_ADDR`, `JARVIS_CONF`.
+- `JARVIS_CHAT_HISTORY_MESSAGES` — positive message-window size; compose
+  sets the default 20. Invalid values and values below two use the default.
 - Brain key file mounted at `/opt/strata-key/strata-api-key` (host
   `/var/lib/jarvis/engine`, ro).
 - `env_file: ~/.config/jarvis/agent.env`; bot token in `discord.env`
@@ -200,7 +209,10 @@ through the primary bot (nathan's, else the first running).
   (extension sniffed from the bytes); the share dir is mounted in the
   image-describe workers and every agent round, so the path resolves
   everywhere.
-- Conversation logs under `notes/conversations/` (mounted).
+- Conversation logs under `notes/conversations/` (mounted). The memory
+  service indexes each `discord-*.md` entry as a `chat` document with
+  `meta.owner` and `meta.role`; assistant replies inherit the current owner.
+  Audit-only entries are not indexed as conversation history.
 - **Catch-up cursor** `~/.local/share/jarvis/chat-catchup-<userID>.json`:
   `{"last_id":"<snowflake>","updated":"<RFC3339>"}`, the newest owner DM the
   bot has handled. Written atomically (temp file + `rename`, fsync'd) so a
@@ -223,7 +235,13 @@ double enqueues, 2026-10-28 PR #108).
     docker exec jarvis-chat pgrep -af '^bash /usr/local/bin/agent-run'
 
 Then a real DM: a daemon command gets its confirmation, a plain question
-gets a reply.
+gets a reply. After the memory deploy, this search from inside the memory
+container must return recent Discord entries for the requested owner:
+
+    docker exec jarvis-memory python3 -c 'import json,urllib.request; q={"query":"recent conversation","k":3,"source":"chat","owner":"nathan"}; r=urllib.request.Request("http://memory:8101/search",data=json.dumps(q).encode(),headers={"Content-Type":"application/json"}); print(json.load(urllib.request.urlopen(r)))'
+
+The next brain request must contain no more than `JARVIS_CHAT_HISTORY_MESSAGES`
+history messages (plus the current DM), while preserving role order.
 
 The lookup path, end to end (it needs the owner's DM, so check it with him
 or from the log):
@@ -300,6 +318,15 @@ container:
   is skipped rather than treated as "no state" — the bot keeps listening but
   never catches up until the file is removed. Deleting it is safe: the next
   pass records the newest DM and runs nothing.
+- **Chat history without the memory notes mount.** If `memory` or
+  `memory-reindex` lacks the read-only `notes/conversations` mount, the
+  `chat` source stays empty; the in-memory recent window still works, but
+  prior Discord entries are not served by RAG. Do not fix this by indexing
+  Discord logs as unscoped `repo-doc` entries.
+- **Role or owner drift in Discord logs.** Tagged member replies
+  (`Jarvis[user:…]`) and audit entries (`Audit(user:…)`) must be parsed with
+  their owner; otherwise member history can be hidden or assigned to
+  Nathan. The indexer accepts both the legacy and tagged log formats.
 
 ## Jobs' questions (NEEDS-REPLY)
 

@@ -1,8 +1,9 @@
 """Jarvis Memory Service — a local vector database for work logs and notes.
 
 Indexes the logs and outputs the agent produces (job transcripts, job specs,
-state/summaries, kanban board, pending queue, repo READMEs and docs) and
-answers semantic search queries over them, so the chatbot can reference
+state/summaries, kanban board, pending queue, repo READMEs and docs, and
+owner-scoped Discord conversation entries) and answers semantic search
+queries over them, so the chatbot can reference
 what work happened and what is up for scheduling next.
 
 Fully local:
@@ -30,6 +31,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import struct
 import sys
@@ -50,12 +52,14 @@ DATA_DIR = os.environ.get("JARVIS_DATA_DIR") or os.path.expanduser("~/.local/sha
 MODEL_DIR = os.environ.get("MEMORY_MODEL_DIR") or os.path.join(DATA_DIR, "memory", "model")
 DB_PATH = os.path.join(DATA_DIR, "memory", "memory.db")
 REPO_DIR = os.environ.get("JARVIS_REPO_DIR") or "/home/agent/ai-agent-build"
+CHAT_NOTES_DIR = os.environ.get("JARVIS_CHAT_NOTES_DIR") or os.path.join(REPO_DIR, "notes", "conversations")
 DASHBOARD_URL = os.environ.get("JARVIS_DASHBOARD_URL") or "http://127.0.0.1:8080"
 
 CHUNK_MAX = 450      # chars per chunk (~110 tokens for MiniLM)
 CHUNK_OVERLAP = 60   # chars repeated between adjacent chunks
 FILE_CAP = 1 << 20   # skip files larger than 1 MB
 DOC_CAP = 256 << 10  # repo docs: 256 KB
+CHAT_FILE_CAP = 16 << 20  # Discord logs can grow beyond the repo-doc cap
 
 # Two processes write this one database: the API (a `jarvis-notes add` push,
 # a /reindex call) and the memory-reindex container's 15-minute pass. SQLite
@@ -505,6 +509,75 @@ def index_kanban(store: MemoryStore, embedder: Embedder) -> int:
     return n
 
 
+_CHAT_ENTRY = re.compile(
+    r"(?m)^\[[^\]]+\]\s+"
+    r"(?P<speaker>\[?user:[^\]\s:]+\]?|Nathan|Jarvis(?:\[user:[^\]\s:]+\])?"
+    r"|Audit(?:\s*\([^)]*\)|\(user:[^\]\s:]+\))?):"
+    r"[ \t]*(?P<first>.*)$"
+)
+
+
+def chat_entries(text: str) -> list[dict]:
+    """Parse chat turns, keeping assistant replies with their owner.
+
+    Audit entries are deliberately excluded: commands and worker notices are
+    not conversation history. Entry numbers are stable for append-only logs.
+    """
+    matches = list(_CHAT_ENTRY.finditer(text))
+    entries = []
+    owner = "nathan"
+    for i, match in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+        speaker = match.group("speaker")
+        content = (match.group("first") + text[match.end():end]).strip()
+        if speaker.startswith("Audit"):
+            continue
+        if speaker.startswith("Jarvis"):
+            role = "assistant"
+            if "user:" in speaker:
+                owner = speaker.split("user:", 1)[1].rstrip("]")
+        else:
+            role = "user"
+            if speaker == "Nathan":
+                owner = "nathan"
+            else:
+                owner = speaker.strip("[]").split(":", 1)[1]
+        if not content:
+            continue
+        entries.append({
+            "index": len(entries) + 1,
+            "speaker": speaker,
+            "role": role,
+            "owner": owner,
+            "text": content,
+        })
+    return entries
+
+
+def index_chat(store: MemoryStore, embedder: Embedder, directory: str | None = None) -> int:
+    """Index Discord conversation entries as owner-scoped chat documents."""
+    directory = directory or CHAT_NOTES_DIR
+    n = 0
+    if not os.path.isdir(directory):
+        return 0
+    for name in sorted(os.listdir(directory)):
+        if not name.startswith("discord-") or not name.endswith(".md"):
+            continue
+        path = os.path.join(directory, name)
+        text = read_capped(path, cap=CHAT_FILE_CAP)
+        if text is None:
+            log.warning("chat index: %s is missing or exceeds the file cap", path)
+            continue
+        for entry in chat_entries(text):
+            entry_path = f"{name}#{entry['index']}"
+            meta = {"kind": "discord", "owner": entry["owner"], "role": entry["role"]}
+            n += store.upsert_doc(
+                "chat", entry_path, f"{name} entry {entry['index']}",
+                f"{entry['speaker']}: {entry['text']}", meta, embedder,
+            ) or 1
+    return n
+
+
 def index_repo_docs(store: MemoryStore, embedder: Embedder) -> int:
     """READMEs and text docs in the repo (worker outputs, design notes)."""
     n = 0
@@ -518,10 +591,14 @@ def index_repo_docs(store: MemoryStore, embedder: Embedder) -> int:
             if fn.startswith(("chat-prompt", "stage")):
                 continue
             path = os.path.join(dirpath, fn)
+            rel = os.path.relpath(path, REPO_DIR)
+            # Discord logs have their own owner-scoped chat index; indexing
+            # them again as repo-doc would expose every user's turns.
+            if rel.startswith("notes/conversations/discord-"):
+                continue
             text = read_capped(path, cap=DOC_CAP)
             if not text:
                 continue
-            rel = os.path.relpath(path, REPO_DIR)
             n += store.upsert_doc("repo-doc", rel, fn, text, {}, embedder) or 1
     return n
 
@@ -530,6 +607,7 @@ INDEXERS = [
     ("jobs", index_jobs),
     ("queue", index_queue),
     ("kanban", index_kanban),
+    ("chat", index_chat),
     ("repo-doc", index_repo_docs),
 ]
 

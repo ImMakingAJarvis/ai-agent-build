@@ -529,6 +529,8 @@ services:
       JARVIS_REDIS: redis://redis:6379
       # Vector DB over work logs / job history / queue (RAG + search action).
       MEMORY_URL: http://memory:8101
+      # Include the last 20 conversation messages in each brain context.
+      JARVIS_CHAT_HISTORY_MESSAGES: "20"
       # Photo generation for the !photo Discord command.
       ART_URL: http://art:8120
       ART_GALLERY_URL: http://111.1.2.27:8120
@@ -1066,9 +1068,12 @@ services:
       # bind wide inside the container; the host-side port mapping
       # (127.0.0.1:8101:8101) keeps it loopback-only from the host
       MEMORY_HOST: "0.0.0.0"
+      # Discord conversation logs are indexed as owner-scoped chat docs.
+      JARVIS_CHAT_NOTES_DIR: /home/agent/ai-agent-build/notes/conversations
     volumes:
       - /opt/jarvis-memory:/opt/jarvis-memory:ro
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
+      - /home/agent/ai-agent-build/notes/conversations:/home/agent/ai-agent-build/notes/conversations:ro
     command: ["python3", "/opt/jarvis-memory/memory_service.py"]
 
   # Replaces jarvis-memory-reindex.timer (15 min cadence, 3 min after boot).
@@ -1078,9 +1083,11 @@ services:
     restart: unless-stopped
     environment:
       HOME: /home/agent
+      JARVIS_CHAT_NOTES_DIR: /home/agent/ai-agent-build/notes/conversations
     volumes:
       - /opt/jarvis-memory:/opt/jarvis-memory:ro
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
+      - /home/agent/ai-agent-build/notes/conversations:/home/agent/ai-agent-build/notes/conversations:ro
     command: >
       sh -c "sleep 180;
              while true; do

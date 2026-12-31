@@ -15,9 +15,10 @@ two note streams, both under `notes/conversations/` in this repo.
 2. **Discord / voice** — `notes/conversations/discord-YYYY-MM-DD.md`
    (gitignored; verbatim and chatty). `jarvis-chat` appends every exchange
    (`[timestamp] Nathan: …` / `[timestamp] Jarvis: …`) right after it
-   updates its in-memory history. The in-memory history is only the last
-   10 turns, so without this log Discord conversations were lost on every
-   service restart.
+   updates its in-memory history. The in-memory history keeps the configured
+   last N messages (default 20), so without this log Discord conversations
+   were lost on every service restart. The memory service indexes these logs
+   as owner-scoped `chat` documents for RAG.
 
 The agent reads the Discord logs when it needs context from earlier talks
 and writes distilled takeaways into its own agent notes — it does not
