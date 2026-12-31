@@ -42,7 +42,7 @@ image (pipeline mode, not a model feature — any DiT can).
 | MOSS-Image (Base/SFT) | 5B | bbox edits only | 50 | ~3–4 min | ~10 GB | Apache |
 | **Z-Image-Turbo (current)** | 6B | — | 8 | **~30 s (measured)** | 31 GB | Apache |
 | Z-Image (base, hi-quality) | 6B | — | 50 | ~3 min | ~31 GB | Apache |
-| FLUX.2 [Klein] 4B | 4B | **input images** | ~4–8 | ~15–40 s | ~8 GB | BFL dev (NC) |
+| FLUX.2 [Klein] 4B | 4B | **input images** | ~4–8 | ~15–40 s | ~8 GB | Apache 2.0 |
 | Qwen-Image-2.1-Turbo | 7B | **multi-ref** | 8 | ~30–60 s | ~14–40 GB | Qwen research (NC) |
 | Qwen-Image-2.1 | 7B img-side | **multi-ref, mask** | 40 | ~3–4 min | ~14–40 GB | Qwen research (NC) |
 | Fibo-2.0-dev | 8B | **up to 4 ref, mask** | 28–50 | ~2.5–5 min | ~16 GB | CC BY-NC 4.0 |
@@ -57,6 +57,9 @@ image (pipeline mode, not a model feature — any DiT can).
 | HunyuanImage 2.1 | 20B | i2i | 30–50 | ~6–12 min | ~40 GB | TCNC |
 | FLUX.2 [dev] | **32B** | **reference editing** | 28–50 | ~15–25 min (fp8/Q4) | 64 GB bf16 / ~32 fp8 | BFL dev (NC) |
 | flux-3-image-klein | 6B | i2i (new line) | — | unknown — early | ~12 GB | BFL |
+
+> Correction (2026-12-31): the earlier "non-commercial" entry for FLUX.2
+> [Klein] 4B was wrong; its model card lists Apache 2.0.
 
 ¹ FLUX.2 [flash] from BFL's Nov 2025 release; not re-verified on the org
 page 2026-10-29 — check before installing. "NC" = non-commercial license,
@@ -206,8 +209,8 @@ engine's unload latency.
    editing + masks at 8 steps, diffusers-native, ~30–60 s here — same
    speed class as today with the capability we lack. NC license is fine
    for personal use.
-2. **Fast + reference → FLUX.2 [Klein] 4B** (~15–40 s), if BFL's NC
-   license is acceptable and the 4B quality holds up.
+2. **Fast + reference → FLUX.2 [Klein] 4B** (~15–40 s), Apache 2.0 per
+   its model card; the 4B quality still needs to hold up.
 3. **Top quality, slow → FLUX.2 [dev] 32B (fp8)**: reference editing at
    ~15–25 min/image; only if a photo is worth a quarter-hour.
 4. **Multi-reference try-on/styling → Fibo-2.0** (up to 4 refs, CC BY-NC).
