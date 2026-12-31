@@ -80,8 +80,10 @@ type WindowInput struct {
 	RunningLocal int
 	// ReadyLocal are the local jobs in the ready state — rule 4's close
 	// condition — with their ready times.
-	ReadyLocal []ReadyJob
+	ReadyLocal  []ReadyJob
 	BrainBackAt time.Time // when the last window closed and the brain came back; zero = unknown, no hold
+	BrainUp     bool      // the brain answered its health probe on this tick
+	SwapBusy    bool      // jarvis-swap is inside an out/in section right now
 }
 
 // WindowDecision is the controller's answer for one tick.
@@ -137,6 +139,9 @@ func DecideWindow(cfg WindowConfig, in WindowInput) WindowDecision {
 	// from a known state.
 	if in.OpenedAt.IsZero() {
 		return WindowDecision{Action: WindowClose, Reason: "stale window state (no opened_at)"}
+	}
+	if in.BrainUp && !in.SwapBusy {
+		return WindowDecision{Action: WindowClose, Reason: "stale window state (brain is serving and no swap is in flight)"}
 	}
 	age := in.Now.Sub(in.OpenedAt)
 
