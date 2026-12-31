@@ -36,7 +36,9 @@ seed, size and time. `jarvis-photo` forwards `!photo` jobs to it.
 
 ## Data
 
-- PNGs in the request's out dir; the art service keeps its own copy.
+- PNGs in the request's out dir; the art service keeps its own copy. The
+  SDK's `.done-<correlation_id>` marker caches completed Results; timeout
+  Results are published without a marker so a retry can run again.
 
 ## Deploy
 
@@ -62,3 +64,7 @@ Queue a photo (`!photo a blue square` or `jarvis-jobs add ... -tags photo
   notify above).
 - Leftover messages on `cap.image.generate` keep a window open with
   nothing useful to do (2026-11-12) — purge stale requests.
+- A photo retry reused a correlation id while an older pickup-timeout
+  `.done` marker still existed (2026-12-31). The worker replayed that old
+  timeout without generating; timeout markers are now ignored and not
+  written, while completed Results remain idempotent.
