@@ -49,7 +49,7 @@
 //	                                  into running without launching a round
 //	                                  (so a script can yield it — the Phase 2
 //	                                  wait/wake gate); refuses any other state
-//	jarvis-jobs ask <id> "question" [--done TEXT]
+//	jarvis-jobs ask <id> "question" [--done TEXT] [--pr N]...
 //	jarvis-jobs yield <id> --wait-on corr[,corr...] --note TEXT
 //	                   [--in-flight TEXT] [--next TEXT] [--results TEXT]
 //	                   [--gotchas TEXT] [--wait-until 2h|RFC3339]

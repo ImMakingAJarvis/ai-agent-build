@@ -35,7 +35,9 @@ copy of that fan-out `plane.sync` (bound `loop.events.#`, dead-lettered
 like `loop.events`), the inward `plane.inbound` (durable, dead-lettered;
 bound to the `events` exchange on `plane.#` — planetask events from
 plane-bridge and the plan pipeline, consumed by loopd's planein
-consumer), cadence queues `sched.<cadence>`, the
+consumer), `question.merges` (durable, dead-lettered; bound to `events` on
+`github.pull_request`, consumed by the switchboard: a merge wakes the job
+that asked for it), cadence queues `sched.<cadence>`, the
 `tasks` and `events` topic exchanges, and the `jarvis.dlx` → `dead`
 dead-letter path. The MQTT plugin on 1883 carries the Home Assistant
 sensors.

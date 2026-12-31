@@ -18,7 +18,7 @@ func (discordTool) Manifest() ToolManifest {
 		Name:    "Discord",
 		Summary: "notify the owner, or ask a question that parks the job",
 		Tool:    "discord",
-		Args:    `{"op":"notify|ask","text":"...","item":"AAB-4"} — notify sends the owner a Discord DM (jarvis-discord notify); ask runs jarvis-jobs ask, which parks the job so the answer arrives in the next round — it never waits inside this round`,
+		Args:    `{"op":"notify|ask","text":"...","item":"AAB-4"} — notify sends the owner a Discord DM (jarvis-discord notify); ask runs jarvis-jobs ask, which parks the job so the answer arrives in the next round — it never waits inside this round; when you wait for a PR to be merged, say 'merge PR #N' in the text and its merge wakes the job too`,
 		Settings: []plugin.Field{
 			{
 				Key:     "notify_bin",

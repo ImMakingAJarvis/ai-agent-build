@@ -385,3 +385,53 @@ func TestIntegrationMetrics(t *testing.T) {
 		t.Fatalf("listeners_active = %v, want 1", got)
 	}
 }
+
+// TestIntegrationMergeWake: a merge published the way github-poller does it
+// wakes the job whose question waits for that PR, also when it landed while
+// the switchboard was down, and other PR events are drained without effect.
+func TestIntegrationMergeWake(t *testing.T) {
+	if getBroker(t).container == "" {
+		t.Skip("a fake merge on a shared broker would reach its real consumers")
+	}
+	jobs := newJobs(t)
+	ls, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := connect(t)
+	ch, err := conn.NewChannel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ch.Close()
+	if err := conn.EnsureQuestionMergesQueue(); err != nil {
+		t.Fatal(err)
+	}
+	addRunning(t, jobs, "asker")
+	q, err := jobs.Ask("asker", "merge PR #42?", "opened it", agentjob.PRRef{Number: 42})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"pr-opened.json", "malformed.json", "pr-merged.json"} {
+		body, err := os.ReadFile("../githubevent/testdata/" + f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ch.PublishWithContext(context.Background(), queue.EventsExchange, "github.pull_request", false, false,
+			amqp.Publishing{Body: body, DeliveryMode: amqp.Persistent}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, _ := NewMetrics()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go New(Config{Conn: conn, Jobs: jobs, Listen: ls, M: m, TimeoutInterval: 100 * time.Millisecond}).Run(ctx)
+	waitFor(t, 5*time.Second, "the merge to wake the job", func() bool {
+		j, err := jobs.Get("asker")
+		n, qerr := conn.QueueDepth(queue.QuestionMergesQueue)
+		return err == nil && j.Status == agentjob.Ready && qerr == nil && n == 0
+	})
+	if q, _ = jobs.Question(q.ID); q.Via != agentjob.ViaMerge {
+		t.Fatalf("settled via %q", q.Via)
+	}
+}
