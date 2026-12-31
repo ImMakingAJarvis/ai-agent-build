@@ -222,7 +222,9 @@ depends_on:
   (grace 0 for `--game`), and `in` calls
   `POST /v1/models/brain/resume` once the brain is serving — after
   `/health` answers 200 plus the API check on the start path, after
-  the `brain_up` check when it is already serving.
+  the `brain_up` check when it is already serving. `in` stops art and
+  bench on both paths (brain already serving and brain down), so a closed
+  window never leaves an art container behind.
 - `POST /voice/session/preempt` on the voice service (outbound, vc-4):
   resourced calls it when a game takes a call's window, so the call says
   its goodbye before the swap. Body `{"reason", "notice"}` (mu-8): the
