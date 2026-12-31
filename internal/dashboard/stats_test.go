@@ -122,11 +122,13 @@ func TestFileStorePanels(t *testing.T) {
 			State: agentjob.State{Status: status, Model: model, RanWith: driver, FinishedAt: finished},
 		}
 	}
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	yesterday := dayStart.Add(-time.Hour).Format(time.RFC3339)
 	jobs := []agentjob.Job{
-		job("a", agentjob.Done, "jarvis-brain", "local", day(24*time.Hour)),
-		job("b", "failed", "jarvis-brain", "local", day(24*time.Hour)),
-		job("c", "skipped", "", "", day(25*time.Hour)),
-		job("d", agentjob.Done, "sonnet", "sonnet", day(2*time.Hour)),
+		job("a", agentjob.Done, "jarvis-brain", "local", yesterday),
+		job("b", "failed", "jarvis-brain", "local", yesterday),
+		job("c", "skipped", "", "", yesterday),
+		job("d", agentjob.Done, "sonnet", "sonnet", now.Format(time.RFC3339)),
 		job("old", agentjob.Done, "jarvis-brain", "local", day(45*24*time.Hour)),
 		job("unfin", agentjob.Parked, "", "", ""),
 	}
@@ -141,8 +143,9 @@ func TestFileStorePanels(t *testing.T) {
 	if len(days.Rows) != 2 {
 		t.Fatalf("day rows = %v, want the two in-window days", days.Rows)
 	}
-	// d finished 2h ago (today); a, b finished 24h ago and c 25h ago (both
-	// yesterday). Newest day first.
+	// d finished now (today); a, b finished 24h ago and c 25h ago (both
+	// yesterday). Newest day first. Using now keeps the fixture valid just
+	// after UTC midnight, when 2h ago would already be yesterday.
 	if days.Rows[0][0] != now.Format("2006-01-02") {
 		t.Errorf("newest day first: got %q", days.Rows[0][0])
 	}
