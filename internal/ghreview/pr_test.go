@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -35,6 +36,47 @@ func TestPRFiles(t *testing.T) {
 	want := []string{"a.go", "b.go"}
 	if !reflect.DeepEqual(files, want) {
 		t.Errorf("files = %v, want %v", files, want)
+	}
+}
+
+func TestCompare(t *testing.T) {
+	var gotPath, gotQuery string
+	c := newPRTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"files":[{"filename":"a.go","status":"modified","patch":"@@ -1 +1 @@\n-old\n+new"},{"filename":"b.go","status":"modified"}]}`))
+	})
+
+	files, err := c.Compare(context.Background(), "base123", "head456")
+	if err != nil {
+		t.Fatalf("Compare: %v", err)
+	}
+	if gotPath != "/repos/o/r/compare/base123...head456" || gotQuery != "per_page=100" {
+		t.Errorf("request = %s?%s, want /repos/o/r/compare/base123...head456?per_page=100", gotPath, gotQuery)
+	}
+	if len(files) != 2 {
+		t.Fatalf("len = %d, want 2", len(files))
+	}
+	if files[0].Filename != "a.go" || files[0].Status != "modified" || files[0].Patch != "@@ -1 +1 @@\n-old\n+new" {
+		t.Errorf("files[0] = %+v", files[0])
+	}
+	if files[1].Filename != "b.go" || files[1].Patch != "" {
+		t.Errorf("files[1] = %+v", files[1])
+	}
+
+	text := DiffText(files)
+	if !strings.Contains(text, "diff --git a/a.go b/a.go") {
+		t.Errorf("diff header missing: %q", text)
+	}
+	if !strings.Contains(text, files[0].Patch) {
+		t.Errorf("patch text missing: %q", text)
+	}
+	if !strings.Contains(text, "(no patch: binary or too large)") {
+		t.Errorf("missing no-patch marker: %q", text)
+	}
+	if DiffText(nil) != "" {
+		t.Errorf("DiffText(nil) = %q, want empty", DiffText(nil))
 	}
 }
 
