@@ -38,6 +38,14 @@ to the work dir. Selected with `-driver superagent`.
 
 - `SUPERAGENT_MODEL` pins a different engine model (default: the brain).
 - Step/turn/replan/timeout bounds are flags (docs/superagent.md).
+- Tool plugins are an internal extension API (`internal/superagent/toolplugin.go`):
+  `ToolManifest` declares the tool and its settings; `ValidateToolManifest`
+  checks the declaration and shared field rules.
+- Stored `plugin.PluginConfig` entries are keyed by manifest ID. A non-nil
+  stored `Enabled` switch overrides `DefaultEnabled`; stored values overlay
+  non-nil field defaults. Stored-value validation is `plugin.ValidateValues`.
+- The helpers do not add CLI flags, dashboard controls or ACTION dispatch;
+  runtime registration is separate (see docs/superagent.md).
 
 - A `finish` with ok is verified, not trusted: the verifier runs first,
   and with `--job` it runs the job's acceptance commands
