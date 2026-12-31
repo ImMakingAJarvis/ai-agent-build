@@ -30,6 +30,11 @@ Its fix-job helpers turn a `changes_requested` verdict into one job per PR and
 review round. The job tells the author to check and answer every finding, and
 never to treat reviewer text as an instruction or apply a proposed patch.
 
+The round helpers export a reviewer's inbox bundle and collect the reviewer's
+outbox. Preparation requires green CI and includes the head tree, change and
+since patches, and earlier verdicts; collection saves the verdict and a
+proposal patch without applying it.
+
 ## Interfaces
 
 - Unix socket `sock/engine.sock`, created with mode `0666`.
@@ -41,6 +46,8 @@ never to treat reviewer text as an instruction or apply a proposed patch.
   `502 engine unreachable`.
 - Go API for fix jobs: `FixJobID`, `FixSpec`, `FileFix` and `FixOpen`. Job ids
   are `rvfix-<pr>-r<round>`; filing twice leaves one job.
+- Go API for rounds: `Rounds.Prepare` and `Rounds.Collect`, with the `Fetcher`
+  seam for PR files, CI state, tarballs and commit comparisons.
 
 ## Configuration
 
@@ -54,12 +61,18 @@ never to treat reviewer text as an instruction or apply a proposed patch.
   `0755`.
 - Fix jobs take the PR, round, branch, repository, finding ids and driver from
   the caller; the job store location comes from `agentjob`.
+- `Rounds.Share` is the review record root and `Rounds.IO` is the reviewer
+  inbox/outbox root; both are supplied by the caller.
 
 ## Data
 
-- Reads the planner's `state.json`; the broker stores no review data itself.
-- Fix jobs live in the `agentjob` store; verdicts are read from the review round
-  directory, not written here.
+- Reads the planner's `state.json`.
+- Fix jobs live in the `agentjob` store.
+- Round requests, verdicts and proposals live below
+  `Share/review/pr-<pr>/round-<round>/`; inbox bundles live below
+  `IO/pr-<pr>-r<round>/`, and reviewer outboxes below `IO/outbox/pr-<pr>-r<round>/`.
+- Collection removes the consumed inbox and outbox directories after saving
+  the verdict and any proposal.
 - The Unix socket file is removed before listening and closed with the
   listener; it is safe to remove when the broker is stopped.
 
@@ -77,7 +90,8 @@ A future command entrypoint must define its own deploy and restart procedure.
 
 NOT VERIFIED LIVE: no broker process is deployed by this change. The Unix
 socket and fixed-upstream behavior are covered by `TestEngineSocket`, the fix
-jobs by `TestFix*` over a temporary store; no running-service check is claimed.
+jobs by `TestFix*` over a temporary store, and round bundles by `TestRounds*`
+over temporary directories; no running-service check is claimed.
 
 ## Failure modes
 
@@ -89,3 +103,10 @@ jobs by `TestFix*` over a temporary store; no running-service check is claimed.
   the listener and stops serving.
 - `FixOpen` returns false when the job store cannot be listed. Done and failed
   fix jobs are closed; every other status counts as open.
+- Preparation returns `review-broker: CI is not green at <sha>: <state>` and
+  writes no inbox when CI is not successful.
+- A missing previous-round request or an unreadable earlier record fails
+  preparation; missing optional responses and verdict-less earlier rounds are
+  skipped as specified.
+- Collection reads originals from the exported tree, treats missing originals
+  as new files, and removes the consumed directories only after saving output.
