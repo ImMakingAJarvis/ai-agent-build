@@ -19,6 +19,8 @@ depends_on:
     why: "ingests review fix jobs into the agent job store"
 ---
 
+# Review broker and offline reviewer
+
 ## Purpose
 
 Serves the review broker's Unix socket and forwards only health and chat
@@ -89,3 +91,85 @@ jobs by `TestFix*` over a temporary store; no running-service check is claimed.
   the listener and stops serving.
 - `FixOpen` returns false when the job store cannot be listed. Done and failed
   fix jobs are closed; every other status counts as open.
+
+## Roles
+
+| Role | Model | Network and credentials | PR branch and merge |
+| --- | --- | --- | --- |
+| coder | Model-driven coding agent | Internet and its own credentials | Can change a PR branch |
+| review-broker | No model | GitHub only by use; the coder's GitHub App and the job store | Cannot change a branch; can merge |
+| review-local | DeepSeek driver | No internet and no credentials | Cannot commit, push, post or merge |
+
+Every commit on a PR is written by the coder or Nathan, so the coder's consent
+is structural.
+
+## review-local
+
+- The offline reviewer is `cmd/review-offline`, reusing `internal/reviewlocal`;
+  it is not `cmd/review-worker`.
+- It uses `network_mode: none`, has no env file and no Docker socket,
+  `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges`, and `tmpfs /tmp`.
+- Its only mounts are `inbox` (ro), `outbox` and `sock` under
+  `/var/lib/jarvis/review-io`. It does not mount `~/.local/share/jarvis`,
+  `~/.local/state/jarvis`, `/var/lib/jarvis/repos` or any config directory.
+- There is no RabbitMQ connection. The reviewer does not run the PR's code, so
+  neither `run_gate` nor the worker's gate is used; the bundle carries
+  GitHub's CI result.
+
+## The engine socket
+
+- The broker serves `sock/engine.sock`.
+- It forwards only `GET /health` and `POST /v1/chat/completions` to a fixed
+  upstream and answers `403` to every other path and method.
+- While the planner's `state.json` has `serving` other than `reviews`, it
+  answers `503` to everything.
+
+## One round
+
+- The inbox `pr-<n>-r<r>/` holds `tree/`, `change.patch` and `request.json`.
+  From round 2 it also holds `since.patch` and `round-<k>/verdict.json` with
+  `response.json`.
+- The outbox holds `verdict.json` and optional `files/`.
+- Finding ids are `F1` through `Fn`; severity is `blocker` or `minor`, and only
+  a blocker may cause `changes_requested`.
+- The broker treats the outbox as hostile: regular files only, no symlinks,
+  only the PR's changed files and their `_test.go` siblings, at most 20 files
+  and 256 KB total, and a 64 KB verdict. It drops an invalid proposal and keeps
+  the findings.
+- The broker builds `proposal.patch`; it is never applied.
+
+## Ready, rounds and fixes
+
+- A PR is ready only when it is open, not a draft, not a fork, based on `main`,
+  its author is in `authors`, CI is green at head, head has not been reviewed,
+  there is no open fix job, the round is under `max_rounds`, and every finding
+  of the last round has been answered.
+- `queue.json` contains `updated`, `ready`, `batch_size` and `prs` and is written
+  every 5 minutes. A snapshot older than 15 minutes reads as 0 ready reviews.
+- A fix job is `rvfix-<pr>-r<round>` and its instructions tell the coder to
+  answer every finding. The reply forms are `review-reply <pr> --finding F1
+  --fixed "…"` and `review-reply <pr> --finding F1 --rejected "…"`.
+- A review exceeding `per_review_minutes`, or reaching `max_attempts` failed
+  attempts, is marked failed and DMs Nathan once. A review cut off by the
+  window end is not an attempt.
+
+## Merging
+
+1. The review is stamped at head through `internal/reviewturn.Decide`.
+2. CI is green at head and on `main`.
+3. The PR is open, not a draft, based on `main`, and has no conflicts.
+4. The PR contains no protected path.
+5. The reviewer is on `merge_allow`.
+
+The merge call passes the reviewed `sha`, and only one PR is merged at a time.
+A red `main` stops merging and DMs Nathan. A PR failing only rules 4 or 5 is
+approved and waits for Nathan, with one DM per batch. `merge_allow` ships empty.
+
+## Local record and public line
+
+- `~/.local/share/jarvis/review/pr-<n>/round-<r>/` holds `request.json`,
+  `verdict.json`, `proposal.patch` and `response.json`.
+- GitHub gets one comment per PR with the reviewed SHA, the round count and how
+  many findings were fixed or rejected, but no finding text because the
+  repository is public.
+- `jarvis-review-bot` is not used on this path.
