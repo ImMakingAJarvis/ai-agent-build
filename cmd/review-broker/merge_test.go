@@ -8,7 +8,7 @@ import (
 )
 
 func TestDecideMerge(t *testing.T) {
-	const actor = "deepseek-v4.1-flash-1214-q2"
+	const actor = "reviewer-model"
 	good := func() MergeInput {
 		return MergeInput{
 			PR:            1,
