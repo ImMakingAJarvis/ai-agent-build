@@ -25,15 +25,24 @@ than a long-running service.
 - `Episode.Run` and `Episode.RunAsync` execute the registered stages.
 - `Episode.Redo` resets a stage and its successors.
 - Stages register through `registerStage`; `notifyFailure` receives failures.
+- `NewCaps` opens a broker connection with bounded retry.
+- `Caps.Call` publishes an envelope-v2 request to `cap.<capability>.default`
+  and waits on its per-call `flow.elements-...` reply queue.
+- A matching `queue.Result` is acked and returned; non-OK statuses are
+  returned to the caller for stage-level handling.
 
 ## Configuration
 
 - `ELEMENTS_DIR` overrides the episode root; otherwise `$HOME/.local/share/jarvis/elements` is used.
+- `RABBIT_URL` and `BROKER_URL` are accepted as broker URL aliases. With
+  neither set, the queue package uses `RABBITMQ_URL` or its shared settings.
 
 ## Data
 
 Each episode has a `state.json` file and stage output files below its directory.
 The atomic save uses `state.json.tmp` followed by a rename.
+Each capability call creates a temporary flow queue for its Result; the
+queue is deleted after a matching Result is acked.
 
 ## Deploy
 
@@ -42,13 +51,20 @@ service to restart.
 
 ## Verify live
 
-Run `go test ./cmd/elements/ -run TestRunner` and `go build ./...`.
+Run `go test ./cmd/elements/ -run TestRunner` and
+`go test ./cmd/elements/ -run TestCaps`, then `go build ./...`. The capability
+client tests use a fake broker and do not require RabbitMQ.
 
 ## Failure modes
 
 - Invalid slugs and path parts are rejected.
 - A stage error is saved as `failed` and later stages are not run.
 - Concurrent runs are refused while another episode run holds the lock.
+- Broker connection attempts back off until the supplied context is done.
+- A wait deadline returns an error containing `timed out`; a foreign reply is
+  requeued rather than acked.
+- A worker Result with a non-OK status is returned without a Go error so the
+  caller can treat it as a stage failure.
 
 ## Publish stage
 
@@ -68,3 +84,25 @@ Run `go test ./cmd/elements/ -run TestRunner` and `go build ./...`.
   `Element video failed: <title>, stage <stage>: <error>`.
 - `hasPublished` recognizes only a `published.json` with `ready: true`;
   redoing the stage removes `published.json`.
+
+## Voice stage
+
+- Claudia is designed once below `<ELEMENTS_DIR>/voices/claudia`. The design
+  request uses `audio.speak` with `mode=design`, the fixed Claudia instruction
+  and text, and `count=3`; `voice-1.wav` is copied to `claudia.wav` when the
+  selected voice is first created. No real person's recording is used as an
+  input.
+- Narration loads `script.json` and sends one `audio.speak` request for all
+  scenes whose `audio/<id>.wav` is missing. Each file is then checked with
+  `audio.transcribe`; the worker's index/artifact text is used when the Result
+  does not carry text directly.
+- WER normalisation lower-cases, strips punctuation, replaces digit runs and
+  spoken number runs with `num`, and collapses whitespace. The edit distance
+  is divided by the longer normalized word list, matching the stage's
+  insertion example (`a b c d` to `a b c d e` is 0.2). Above 0.10, only that
+  scene is regenerated and rechecked, at most twice; a still-bad file remains
+  in place and is appended to `flags.json` without duplicate entries.
+- The total of the speech Result's per-id `seconds` (with ffprobe fallback for
+  pre-existing files) must be inclusively between 50 and 75 seconds. `hasVoice`
+  requires every script scene to have its audio file; cleaning the voice stage
+  removes `audio/`.
