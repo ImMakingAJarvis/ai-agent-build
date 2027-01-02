@@ -63,6 +63,7 @@ service to restart.
 ## Verify live
 
 Run `go test ./cmd/elements/ -run TestStyle`,
+`go test ./cmd/elements/ -run TestStoryboard`,
 `go test ./cmd/elements/ -run TestRunner`,
 `go test ./cmd/elements/ -run TestBrain`, and `go build ./...`.
 
@@ -95,3 +96,25 @@ Run `go test ./cmd/elements/ -run TestStyle`,
   `Element video failed: <title>, stage <stage>: <error>`.
 - `hasPublished` recognizes only a `published.json` with `ready: true`;
   redoing the stage removes `published.json`.
+
+## Storyboard stage
+
+- `runStoryboard` loads `script.json` and `facts.json` from the episode root and
+  makes one `AskJSON` request for eight scenes keyed by scene id. The system
+  prompt requests one still-picture `image_prompt`, one action-plus-camera-move
+  `motion_prompt`, and the named `people` and `objects` for each scene.
+- `storyboard.json` is a JSON object keyed by `"01"` through `"08"`; each value
+  has `image_prompt`, `motion_prompt`, `people`, and `objects`. Both name lists
+  must be present as arrays, although either may be empty. The file is written
+  atomically through `storyboard.json.tmp`; `hasStoryboard` requires all eight
+  scene ids and `cleanStoryboard` removes the file on redo.
+- The fixed art style is the `StylePrefix` from the style checks. An optional
+  style prefix is removed before validation, so its allowed words such as
+  `no text`, `no letters`, and `no nose` are not mistaken for scene content.
+  The scene prompt alone must not contain the standalone words `text`, `letter`,
+  `letters`, `label`, `caption`, `title`, or `sign reading`, nor a quoted string.
+- `CheckPrompt` is applied to both the image and motion scene prompts, rejecting
+  race, ethnicity, skin-tone, and facial-feature descriptions. A motion prompt
+  cannot contain the standalone word `then` or more than one semicolon; one
+  semicolon may separate the single action from the slow camera move. Validation
+  failures are wrapped as `storyboard: scene <id>: <error>`.
