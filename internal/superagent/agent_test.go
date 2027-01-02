@@ -323,6 +323,47 @@ func TestFinishRejectedReplans(t *testing.T) {
 	}
 }
 
+type promptFakePlugin struct {
+	manifest ToolManifest
+}
+
+func (p *promptFakePlugin) Manifest() ToolManifest {
+	return p.manifest
+}
+
+func (p *promptFakePlugin) Execute(_ context.Context, _ ToolEnv, _ map[string]any) (string, error) {
+	return "", nil
+}
+
+func TestPromptListsEnabledPluginTools(t *testing.T) {
+	tools := testTools(t, t.TempDir())
+	tools.Plugins = []ToolPlugin{&promptFakePlugin{manifest: ToolManifest{
+		Tool: "fake_read",
+		Args: `{"x": 1} — a fake tool`,
+	}}}
+	a := New(&fakeModel{}, tools)
+	prompt := a.executorPrompt("g", Plan{}, nil)
+	if !strings.Contains(prompt, `- fake_read: {"x": 1} — a fake tool`) {
+		t.Fatalf("prompt does not list the enabled plugin: %s", prompt)
+	}
+	if !strings.Contains(prompt, "- shell:") {
+		t.Fatalf("prompt lost the built-in shell tool: %s", prompt)
+	}
+
+	empty := testTools(t, t.TempDir())
+	a = New(&fakeModel{}, empty)
+	prompt = a.executorPrompt("g", Plan{}, nil)
+	if strings.Contains(prompt, "fake_read") {
+		t.Fatalf("prompt lists a plugin when none are enabled: %s", prompt)
+	}
+
+	a = New(&fakeModel{}, nil)
+	prompt = a.executorPrompt("g", Plan{}, nil)
+	if !strings.Contains(prompt, "- shell:") {
+		t.Fatalf("nil tools did not fall back to built-in specs: %s", prompt)
+	}
+}
+
 func TestAgentDrainsInbox(t *testing.T) {
 	replies := []string{
 		`{"steps": ["one step"], "done_criteria": "done"}`,
