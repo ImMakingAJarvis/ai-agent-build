@@ -38,6 +38,12 @@ it effectively runs only in a swap window (it waits for free VRAM, then
   carry `model`.
   `GET /health`, `GET /images`, `GET /img/<name>`, `POST /upload`,
   `GET /refs/N`, gallery `GET /`.
+- Go client: `GenerateWith(ctx, prompt, size string, opt Options, refs
+  []string)` accepts `Options{Model, Seed, HasSeed}`; `ModelZImage`
+  (`"zimage"`) and `ModelKlein` (`"klein"`) are the allowed model names.
+  `seed` is sent when `HasSeed` is true (a non-zero `Seed` also implies it);
+  unknown models fail before HTTP. `Generate` and `GenerateRef` retain their
+  existing request bodies.
 - Sizes: aspect tokens (`16x9`, `9x16`) or pixels, long side ≤ 1024.
 
 ## Configuration

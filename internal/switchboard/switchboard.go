@@ -65,6 +65,8 @@ type Config struct {
 type Switchboard struct {
 	cfg Config
 	log *log.Logger
+	// mergesReady: the PR event queue is declared on this connection.
+	mergesReady bool
 }
 
 // New fills in defaults and returns a ready-to-Run switchboard.
@@ -96,6 +98,7 @@ func (sb *Switchboard) Run(ctx context.Context) error {
 	defer timeout.Stop()
 
 	sb.pollQueues(ctx)
+	sb.checkMerges()
 	sb.checkTimeouts(ctx)
 	for {
 		select {
@@ -105,6 +108,8 @@ func (sb *Switchboard) Run(ctx context.Context) error {
 		case <-poll.C:
 			sb.pollQueues(ctx)
 		case <-timeout.C:
+			// Merges first: one that beat the deadline is not a timeout.
+			sb.checkMerges()
 			sb.checkTimeouts(ctx)
 		}
 	}

@@ -46,6 +46,7 @@
     <span class="when">· asked {{askedAgo .AskedAt}}</span></div>
   <div class="qbody">
     <p>{{.Text}}</p>
+    {{with .PRList}}<p class="muted">🔀 Or just merge {{.}}: the job then carries on by itself.</p>{{end}}
     <textarea placeholder="Your answer"></textarea>
     <p><button data-answer="{{.ID}}">Send answer</button></p>
   </div>

@@ -238,6 +238,15 @@ func withTreeNote(prompt, treeDir, jobID string) string {
 		"tree are copied back to the live checkout when the job finishes (done or failed), and "+
 		"notes/** and job-notes.md must never be committed into a PR.",
 		treeDir, jobID, branch)
+	return withRoundNote(prompt, note)
+}
+
+// withRoundNote puts a note right before the job text. An empty note changes
+// nothing.
+func withRoundNote(prompt, note string) string {
+	if note == "" {
+		return prompt
+	}
 	const marker = "=== YOUR JOB THIS ROUND"
 	if i := strings.Index(prompt, marker); i >= 0 {
 		return prompt[:i] + note + "\n\n" + prompt[i:]

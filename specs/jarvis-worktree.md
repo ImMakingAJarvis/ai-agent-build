@@ -46,13 +46,19 @@ CLI (`/usr/local/bin/jarvis-worktree`):
   when it is an ancestor of the remote ref. Diverged or local-only commits
   are re-attached, never reset. An explicit non-default `--base` remains
   authoritative. Exit 0, path on stdout.
+- `jarvis-worktree stack <slug> <instance-id> <branch>...` — merge the
+  `origin/<branch>` of unmerged PRs into the tree, in order. Only a clean
+  tree with no work of its own changes; a conflicting merge is undone.
+  Stdout is one `<state> <value>` line each: `head <commit>` (where the
+  worker's own work starts), `included`, `conflict` or `skipped <branch>`.
+  Run `get` first, it refreshes the remote refs.
 - `jarvis-worktree finish <slug> <instance-id>` with `--no-release`,
   `--no-pr`, `--pr-base`, `--message`, `--title` and `--body` — commit
   remaining repository changes, push the current worker branch without
   `--force`, and find or create its open PR; print the PR URL. The default
   also releases the tree after successful publication; `--no-release` leaves
   it for agent-run's separate release step. A clean tree with no commits
-  ahead of `origin/main` creates no empty PR.
+  ahead of `origin/main`, or with only stacked commits, creates no PR.
 - `jarvis-worktree release <slug> <instance-id> [--force]` — remove the tree
   and prune; lenient when already gone; fails on a dirty tree unless `--force`.
   Exit 3 (`ErrNotWorktree`) when the directory exists but is not a registered
@@ -87,7 +93,7 @@ commit date, uncommitted-change count and size, plus the count of dangling
 registrations on the checkout. Markdown on stdout; deletes nothing.
 
 Go API: `worktreestore.Store{ReposRoot, TreesRoot, Publisher}` with `Ensure`,
-`Get`, `Finish`, `Release`, `ReleaseForce`, `DeleteBranch` (remove
+`Get`, `Stack`, `Finish`, `Release`, `ReleaseForce`, `DeleteBranch` (remove
 `refs/heads/<branch>` from the store after a release; missing branch is a
 no-op), `Prune`; `Publisher` is an optional `PRPublisher` test/in-process
 override (nil uses `GHPRPublisher`). `Finish` does not release the tree.
@@ -119,6 +125,9 @@ prune) and `runtime/lock` for the flock.
 - `/var/lib/jarvis/trees/<slug>/<instance-id>` — the instance worktree
   (`.git` file pointing into the mirror). ~0.1–0.3 GiB each; build caches
   stay in the shared `~/.cache`, not in the tree.
+- `/var/lib/jarvis/repos/<slug>.git/jarvis-stack/<instance-id>.json` — the
+  commit `stack` left the tree at. It is in the mirror so it outlives a
+  released tree, as the branch does.
 - `/var/lib/jarvis/repos/<slug>.lock` — flock holder file (pid + timestamp).
 
 ## Deploy

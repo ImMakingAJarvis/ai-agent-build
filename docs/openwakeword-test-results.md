@@ -1,6 +1,6 @@
 # openWakeWord On-Device Detection Test Results
 
-**Date:** 2026-10-22 14:33:57
+**Date:** 2026-12-31 20:43:35
 **Hardware:** NVIDIA RTX 4090, Ubuntu
 **openWakeWord version:** 0.4.0
 **Model:** hey_jarvis_v0.1.onnx
@@ -24,8 +24,8 @@ openWakeWord detection is confirmed working on-device.
 
 | Metric | Value |
 |--------|-------|
-| Model load time | 0.176s |
-| Detection time (per clip) | 0.052s |
+| Model load time | 0.179s |
+| Detection time (per clip) | 0.138s |
 
 ## Available Models
 

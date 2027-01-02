@@ -182,8 +182,12 @@ func (s *Store) Finish(ctx context.Context, slug, instanceID string, opts Finish
 	}
 	ahead := strings.TrimSpace(aheadOut)
 	result := FinishResult{Branch: branch, Commit: commit, Changed: changed, Notes: notes}
-	if !changed && ahead == "0" {
-		return result, nil // a fresh, unchanged tree needs no empty PR
+	stacked, err := s.stackHead(slug, instanceID)
+	if err != nil {
+		return FinishResult{}, err
+	}
+	if !changed && (ahead == "0" || commit == stacked) {
+		return result, nil // a tree without work of its own needs no PR
 	}
 	if _, err := gitRun(ctx, path, "push", "-u", "origin", branch); err != nil {
 		return FinishResult{}, err

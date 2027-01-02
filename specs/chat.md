@@ -92,6 +92,9 @@ through the primary bot (nathan's, else the first running).
 - Publishes `image.describe` capability requests on `cap.image.describe`
   and waits for the Result on RabbitMQ's direct reply queue
   (`internal/hermes.CallCapability`, 90 s budget per DM).
+- The existing scoped memory RAG search also covers the memory service's
+  `chat` source: owner-scoped Discord entries are available to the same
+  brain prompt without another model call or a separate context dump.
 - **Presence lease on resourced** (plan machines-view, card mv-6): one
   long-lived gpu lease taken at start (`cmd/jarvis-chat/lease.go`, holder
   `jarvis-chat`, 0 MB — chat runs on the engine's reserved chat slot, not
@@ -101,7 +104,16 @@ through the primary bot (nathan's, else the first running).
   bot; a lease a killed container left behind is adopted, and so is the
   bot's own request still waiting in the queue — never a second one),
   released on SIGTERM; resourced down or denying runs the bot without a lease.
-- Logs every conversation to `notes/conversations/discord-<date>.md`.
+- Logs every claimed owner DM to `notes/conversations/discord-<date>.md`.
+  Ordinary chat messages and their produced assistant answers use the normal
+  `Nathan:`/`Jarvis:` entries; commands, Ask answers and worker replies use
+  `Audit` entries. The incoming chat message is written before classification,
+  so failed turns are retained too. Audit entries are ignored by history
+  replay and never become chatbot instructions.
+- Replays those chat entries into per-user, role-aware history at startup and
+  keeps the newest suffix containing at least `JARVIS_CHAT_HISTORY_TOKENS`
+  content tokens (default 10,000). Token counts come from the primary engine's
+  `/v1/tokenize`; the durable Markdown log remains unbounded.
 - **Inline web lookup** (job chat-1796889014-fec6): when a DM asks for news
   or anything current — `looksLikeLookup` in `cmd/jarvis-chat/lookup.go` —
   the chat searches before the brain answers (`hermes.Lookup`, Brave →
@@ -150,6 +162,11 @@ through the primary bot (nathan's, else the first running).
   `FALLBACK_ENGINE_URL`, `FALLBACK_MODEL`,
   `MEMORY_URL`, `JARVIS_REDIS`, `RABBITMQ_URL`, `ART_URL`,
   `ART_GALLERY_URL` (must be the LAN IP), `DASHBOARD_ADDR`, `JARVIS_CONF`.
+- `JARVIS_NOTES_DIR` — conversation-log directory; unset defaults to the
+  mounted `<home>/ai-agent-build/notes/conversations`, explicitly empty
+  disables durable logging (in-memory history still works).
+- `JARVIS_CHAT_HISTORY_TOKENS` — positive rolling history minimum in engine
+  tokens; unset or invalid defaults to 10,000. It does not truncate the log.
 - Brain key file mounted at `/opt/strata-key/strata-api-key` (host
   `/var/lib/jarvis/engine`, ro).
 - `env_file: ~/.config/jarvis/agent.env`; bot token in `discord.env`
@@ -200,7 +217,16 @@ through the primary bot (nathan's, else the first running).
   (extension sniffed from the bytes); the share dir is mounted in the
   image-describe workers and every agent round, so the path resolves
   everywhere.
-- Conversation logs under `notes/conversations/` (mounted).
+- Conversation logs under `notes/conversations/` (mounted). Startup replay
+  reads `discord-*.md`, skips `Audit` entries, and keeps chat history separate
+  per owner: an untagged `Jarvis:` reply is the default owner's, unless it
+  shares its timestamp with the user entry above it (the old combined
+  format). `/v1/tokenize` supplies exact content-token counts; if it is
+  unavailable, the history store falls back to a local estimate rather than
+  failing the chat turn.
+  The memory service indexes each chat entry as a `chat` document with
+  `meta.owner` and `meta.role` (specs/memory.md); `Audit` entries are not
+  indexed.
 - **Catch-up cursor** `~/.local/share/jarvis/chat-catchup-<userID>.json`:
   `{"last_id":"<snowflake>","updated":"<RFC3339>"}`, the newest owner DM the
   bot has handled. Written atomically (temp file + `rename`, fsync'd) so a
@@ -223,7 +249,10 @@ double enqueues, 2026-10-28 PR #108).
     docker exec jarvis-chat pgrep -af '^bash /usr/local/bin/agent-run'
 
 Then a real DM: a daemon command gets its confirmation, a plain question
-gets a reply.
+gets a reply. After the memory deploy, this search from inside the memory
+container must return recent Discord entries for the requested owner:
+
+    docker exec jarvis-memory python3 -c 'import json,urllib.request; q={"query":"recent conversation","k":3,"source":"chat","owner":"nathan"}; r=urllib.request.Request("http://memory:8101/search",data=json.dumps(q).encode(),headers={"Content-Type":"application/json"}); print(json.load(urllib.request.urlopen(r)))'
 
 The lookup path, end to end (it needs the owner's DM, so check it with him
 or from the log):
@@ -300,11 +329,27 @@ container:
   is skipped rather than treated as "no state" — the bot keeps listening but
   never catches up until the file is removed. Deleting it is safe: the next
   pass records the newest DM and runs nothing.
+- **Chat history without the memory notes mount.** If `memory` or
+  `memory-reindex` lacks the read-only `notes/conversations` mount, the
+  `chat` source stays empty; the in-memory recent window still works, but
+  prior Discord entries are not served by RAG. Do not fix this by indexing
+  Discord logs as unscoped `repo-doc` entries.
+- **Role or owner drift in Discord logs.** Tagged member replies
+  (`Jarvis[user:…]`) and audit entries (`Audit(user:…)`) must be parsed with
+  their owner; otherwise member history can be hidden or assigned to
+  Nathan. The indexer accepts both the legacy and tagged log formats.
+- **Tokenize unavailable or log disabled.** `/v1/tokenize` failure falls back
+  to an estimate for the in-memory window; it never drops the incoming DM.
+  `JARVIS_NOTES_DIR=` disables durable replay, so a restart starts with an
+  empty history until new chat messages arrive.
+- **Audit entries must not become history.** Commands, Ask answers and worker
+  replies are written with `Audit` headers and are skipped by replay. A malformed
+  or truncated log line is ignored rather than being replayed as an instruction.
 
 ## Jobs' questions (NEEDS-REPLY)
 
 A round that cannot go on runs `jarvis-jobs ask <id> "question" [--done
-TEXT]`: the job yields (status waiting, up to 14 days) and the question is
+TEXT] [--pr N]...`: the job yields (status waiting, up to 14 days) and the question is
 stored in `<data>/questions/<q-id>.json`. This daemon posts it as one DM
 headed `🔴 **NEEDS-REPLY q-…**` — search Discord for `NEEDS-REPLY` to find
 every open one. A Discord reply to it (or the answer box on the
@@ -312,4 +357,6 @@ dashboard's `/waiting` page) goes to the asking job only: never to a
 pending `jarvis-discord ask`, the agent inbox or chat. The message is then
 edited to `ANSWERED` (or `CLOSED` if the job moved on) and the exchange is
 appended to the Discord conversation log. `DASHBOARD_URL` is the link in
-the message. Replies to other bot messages still go to the agent inbox.
+the message. When the question waits for a PR (`--pr`, see
+specs/jarvis-jobs.md) the message says so, and merging that PR settles the
+question and marks the message exactly as a reply does. Replies to other bot messages still go to the agent inbox.

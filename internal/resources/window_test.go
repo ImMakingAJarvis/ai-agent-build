@@ -287,3 +287,66 @@ func TestMinResidencyDoesNotAffectClose(t *testing.T) {
 		t.Errorf("reason = %q, want the plain drained reason", got.Reason)
 	}
 }
+
+// TestDecideWindowStaleMarker: an open marker is stale when the brain is
+// serving and no swap is in flight. A swap in progress, or a brain that is
+// down, keeps the existing hold behaviour.
+func TestDecideWindowStaleMarker(t *testing.T) {
+	cfg := DefaultWindowConfig()
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name       string
+		in         WindowInput
+		wantAction string
+		wantReason string
+	}{
+		{
+			name: "brain serving and no swap closes the stale marker",
+			in: WindowInput{
+				WindowOpen: true,
+				OpenedAt:   now.Add(-30 * time.Second),
+				Now:        now,
+				CapDepth:   map[string]int{"image.generate": 1},
+				BrainUp:    true,
+				SwapBusy:   false,
+			},
+			wantAction: WindowClose,
+			wantReason: "stale window state",
+		},
+		{
+			name: "swap in flight holds",
+			in: WindowInput{
+				WindowOpen: true,
+				OpenedAt:   now.Add(-30 * time.Second),
+				Now:        now,
+				CapDepth:   map[string]int{"image.generate": 1},
+				BrainUp:    true,
+				SwapBusy:   true,
+			},
+			wantAction: WindowHold,
+		},
+		{
+			name: "brain down holds",
+			in: WindowInput{
+				WindowOpen: true,
+				OpenedAt:   now.Add(-30 * time.Second),
+				Now:        now,
+				CapDepth:   map[string]int{"image.generate": 1},
+				BrainUp:    false,
+				SwapBusy:   false,
+			},
+			wantAction: WindowHold,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := DecideWindow(cfg, tt.in)
+			if got.Action != tt.wantAction {
+				t.Fatalf("action = %q (%s), want %q", got.Action, got.Reason, tt.wantAction)
+			}
+			if tt.wantReason != "" && !strings.Contains(got.Reason, tt.wantReason) {
+				t.Errorf("reason = %q, want it to contain %q", got.Reason, tt.wantReason)
+			}
+		})
+	}
+}

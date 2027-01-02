@@ -4,9 +4,11 @@
 # when an author or reviewer round remembered to run it locally, and a PR
 # could merge with red `go test ./...`.
 #
-# Runs on every pull request into main, with no path filter: the specs tests
-# read docker-compose.yml, config/facts.yaml and systemd/ units even when a
-# PR touches only docs, and a skipped gate is worse than a slow one.
+# Runs on every pull request into main and on every push to main, with no
+# path filter: the review broker needs main's CI state before it merges, and
+# the specs tests read docker-compose.yml, config/facts.yaml and systemd/
+# units even when a PR touches only docs, and a skipped gate is worse than a
+# slow one.
 #
 # Hermeticity: the suite passes on a bare runner. The one live-box
 # dependency found (2026-12-21, improve-ci-main-module-gate) was
@@ -20,13 +22,15 @@ name: go
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: go-${{ github.ref }}
-  cancel-in-progress: true
+  group: go-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   gate:

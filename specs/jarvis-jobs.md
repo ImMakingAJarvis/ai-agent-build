@@ -339,6 +339,15 @@ the NoBrakes switches, `restart`, `mcp-token`).
   (`gate_fails` +1, the next prompt starts with the failed check); the
   `MaxGateFails` (2nd) failure fails it. No runnable check or no worktree:
   not run. Every round's prompt lists the commands (ACCEPTANCE GATE).
+- **Stacked trees** (`internal/agentjob/stack.go`): a dependency is done
+  once its PR is open, so a job can start before that code is on main. The
+  runner merges the open PR branches of all its dependencies, direct and
+  indirect, into the job's tree (`jarvis-worktree stack`) and the prompt
+  gets a `STACKED` note: build on it, do not ask for the merge, open the PR
+  against main and name the PRs to merge first. A tree that already holds
+  work is not changed; the note names what is missing. Nothing is merged
+  into main. If `gh` or the stack step fails the round runs on plain main.
+  `JARVIS_NO_STACK=1` in the agent-run drop-in turns it off.
 - Plan worker runs are never picked by the agent lanes
   (`agentjob.PlanWorkerOwned`): jobs tagged `plan-worker` (dashboard plan
   uploads) or whose instructions are a planworker.Job JSON with a
@@ -1070,5 +1079,14 @@ minutes old (specs/jarvis-benchrun.md).
   decides whether to import the six jobs.
 - **Agent lifecycle events (plg-8).** `runnerFor` wraps the error queue reporter with an event publisher: every job that settles (done or failed) publishes an `agent.<job>.<state>` event on the `events` exchange with broker confirmation (5 s timeout). The subject is the job id with `.` replaced by `_` (routing-key segment); `JobID` and `Data` carry the real id, plus `driver`, `model`, `epic`, `branch` and `worktree`. Publish failures log one line to stderr and never fail the job.
 
-- `jarvis-jobs ask <id> "question" [--done TEXT]`: park the running job on
-  a question to its owner (see specs/chat.md, "Jobs' questions").
+- `jarvis-jobs ask <id> "question" [--done TEXT] [--pr N|URL]...`: park the
+  running job on a question to its owner (see specs/chat.md, "Jobs'
+  questions"). With `--pr` the job wakes on whichever comes first: the
+  owner's reply, or the merge of every named PR (the switchboard sees it,
+  specs/switchboard.md). Either one settles the question and closes both.
+  Without `--pr`, the PRs are read from a question that mentions merging
+  ("PR #972 is still open, please merge it"). `gh` is asked for each PR's
+  state first: merged and closed ones are not waited for, and if every
+  `--pr` is already merged the command refuses, so the round carries on.
+  A PR closed without merging later does not wake the job; the owner's
+  reply still does.

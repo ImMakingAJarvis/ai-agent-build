@@ -122,18 +122,26 @@ func TestMemorySearch(t *testing.T) {
 	defer srv.Close()
 
 	tl := testTools(t, t.TempDir())
-	tl.MemoryURL = srv.URL
-	obs, err := tl.Run(context.Background(), act("memory_search", map[string]any{"query": "wake word"}))
+	tool := memoryTool{}
+	env := ToolEnv{Values: map[string]any{"memory_url": srv.URL}, HTTP: tl.HTTP}
+	obs, err := tool.Execute(context.Background(), env, map[string]any{"query": "wake word"})
 	if err != nil {
-		t.Fatalf("Run: %v", err)
+		t.Fatalf("Execute: %v", err)
 	}
 	if gotQuery != "wake word" || !strings.Contains(obs, "old job") || !strings.Contains(obs, "0.90") {
 		t.Fatalf("obs = %q (query=%q)", obs, gotQuery)
 	}
 	// Unreachable memory service degrades to an observation, not an error.
-	tl.MemoryURL = "http://127.0.0.1:1"
-	if obs, err := tl.Run(context.Background(), act("memory_search", map[string]any{"query": "x"})); err != nil || !strings.Contains(obs, "unreachable") {
+	env.Values["memory_url"] = "http://127.0.0.1:1"
+	if obs, err := tool.Execute(context.Background(), env, map[string]any{"query": "x"}); err != nil || !strings.Contains(obs, "unreachable") {
 		t.Fatalf("unreachable: %q err=%v", obs, err)
+	}
+
+	// Without the dispatch prerequisite there is no registered plugin, so the
+	// old hardcoded memory arm must no longer answer this call.
+	_, err = tl.Run(context.Background(), Action{Tool: "memory_search", Args: json.RawMessage(`{"query":"x"}`)})
+	if err == nil || !strings.Contains(err.Error(), "unknown tool") {
+		t.Fatalf("unregistered memory_search: err=%v", err)
 	}
 }
 
@@ -411,5 +419,61 @@ func TestYieldContinuation(t *testing.T) {
 	}
 	if j.Status != agentjob.Waiting || len(j.WaitOn) != 1 || j.WaitOn[0] != "c1" {
 		t.Fatalf("job = %q waitOn=%v, want waiting on c1", j.Status, j.WaitOn)
+	}
+}
+
+type dispatchFakePlugin struct {
+	tool  string
+	env   ToolEnv
+	calls int
+}
+
+func (p *dispatchFakePlugin) Manifest() ToolManifest {
+	return ToolManifest{Tool: p.tool}
+}
+
+func (p *dispatchFakePlugin) Execute(_ context.Context, env ToolEnv, args map[string]any) (string, error) {
+	p.env = env
+	p.calls++
+	if p.tool == "fake_read" {
+		value, _ := args["x"].(string)
+		return "fake: " + value, nil
+	}
+	return "plugin " + p.tool, nil
+}
+
+func TestToolsPluginDispatch(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("JARVIS_JOB_ID", "plugin-job")
+	tl := testTools(t, dir)
+	fake := &dispatchFakePlugin{tool: "fake_read"}
+	shellPlugin := &dispatchFakePlugin{tool: "shell"}
+	tl.Plugins = []ToolPlugin{fake, shellPlugin}
+	tl.PluginValues = map[string]map[string]any{
+		"fake_read": {"prefix": "value"},
+	}
+
+	obs, err := tl.Run(context.Background(), Action{Tool: "fake_read", Args: json.RawMessage(`{"x":"hi"}`)})
+	if err != nil || obs != "fake: hi" {
+		t.Fatalf("plugin dispatch: obs=%q err=%v", obs, err)
+	}
+	if fake.calls != 1 || fake.env.WorkDir != dir || fake.env.JobID != "plugin-job" {
+		t.Fatalf("plugin env: calls=%d workdir=%q job=%q", fake.calls, fake.env.WorkDir, fake.env.JobID)
+	}
+	if fake.env.Values["prefix"] != "value" || fake.env.HTTP != tl.HTTP || fake.env.Run == nil {
+		t.Fatalf("plugin environment was not built from the toolset: %+v", fake.env)
+	}
+
+	_, err = tl.Run(context.Background(), Action{Tool: "missing", Args: json.RawMessage(`{}`)})
+	if err == nil || !strings.Contains(err.Error(), "unknown tool") {
+		t.Fatalf("unknown tool: err=%v", err)
+	}
+
+	obs, err = tl.Run(context.Background(), act("shell", map[string]any{"cmd": "echo built-in"}))
+	if err != nil || !strings.Contains(obs, "built-in") {
+		t.Fatalf("built-in shell: obs=%q err=%v", obs, err)
+	}
+	if shellPlugin.calls != 0 {
+		t.Fatalf("plugin shadowed built-in shell: calls=%d", shellPlugin.calls)
 	}
 }

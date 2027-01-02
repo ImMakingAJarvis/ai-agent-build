@@ -48,7 +48,6 @@ func Specs() []ToolSpec {
 		{"read_file", `{"path": "...", "offset": 1, "limit": 200} — read a file, 1-based line offset`},
 		{"write_file", `{"path": "...", "content": "..."} — create/overwrite a file in the work dir`},
 		{"list_dir", `{"path": "."} — list a directory`},
-		{"memory_search", `{"query": "...", "k": 5} — search the memory graph of past work`},
 		{"rabbitmq", `{"op":"publish|consume|peek|depth|caps|submit|listen|yield","queue":"flow.x","title":"...","instructions":"...","n":1,"capability":"image.describe","corr":"c1","input":{"path":"..."},"input-ref":"...","out-dir":"...","action":"wake|forward|notify","target":"...","wait-on":"c1","note":"..."} — events + capabilities (docs/event-driven.md): publish/consume/peek/depth on queues; caps lists the capability catalog; submit posts an envelope-v2 request to cap.<capability> (Result lands on the job's flow queue); listen attaches a switchboard listener; yield (job-backed runs) writes continuation.md and parks the run until its wait-on results arrive; it needs wait-on, in-flight and next-steps (an empty In flight or Next steps is refused — invariant 8)`},
 		{"web_fetch", `{"url": "..."} — fetch a URL and return the first part of the body`},
 		{"step_done", `{"note": "..."} — this step is achieved; note how it was verified`},
@@ -57,12 +56,27 @@ func Specs() []ToolSpec {
 	}
 }
 
+// Specs lists the built-in tools followed by the enabled plugins, in registry order.
+func (t *Tools) Specs() []ToolSpec {
+	specs := Specs()
+	if t == nil {
+		return specs
+	}
+	for _, p := range t.Plugins {
+		m := p.Manifest()
+		specs = append(specs, ToolSpec{Name: m.Tool, Description: m.Args})
+	}
+	return specs
+}
+
 // Tools executes the file- and shell-tools. Control tools (step_done,
 // replan, finish) are handled by the agent loop.
 type Tools struct {
-	Guard     *Guard
-	MemoryURL string // jarvis-memory base URL; "" disables memory_search
-	HTTP      *http.Client
+	Guard        *Guard
+	MemoryURL    string // -memory-url override; cmd/superagent/main.go seeds the memory-search plugin with it
+	HTTP         *http.Client
+	Plugins      []ToolPlugin
+	PluginValues map[string]map[string]any
 	// Yielded is set when a rabbitmq yield op succeeded: the run ends as
 	// "yielded" (exit 0; the agent job stays Waiting for the switchboard
 	// to wake it — the same contract as a brain round that yielded).
@@ -89,15 +103,46 @@ func (t *Tools) Run(ctx context.Context, a Action) (string, error) {
 		return t.runWrite(a)
 	case "list_dir":
 		return t.runList(a)
-	case "memory_search":
-		return t.runMemory(ctx, a)
 	case "rabbitmq":
 		return t.runMQ(ctx, a)
 	case "web_fetch":
 		return t.runFetch(ctx, a)
 	default:
+		args := map[string]any{}
+		if len(a.Args) > 0 {
+			if err := json.Unmarshal(a.Args, &args); err != nil {
+				return "", fmt.Errorf("tool %s: bad args: %w", a.Tool, err)
+			}
+			if args == nil {
+				args = map[string]any{}
+			}
+		}
+		for _, p := range t.Plugins {
+			if p.Manifest().Tool != a.Tool {
+				continue
+			}
+			env := ToolEnv{
+				WorkDir: t.Guard.WorkDir,
+				JobID:   os.Getenv("JARVIS_JOB_ID"),
+				HTTP:    t.HTTP,
+				Values:  t.PluginValues[a.Tool],
+				Run:     t.execCLI,
+			}
+			return p.Execute(ctx, env, args)
+		}
 		return "", fmt.Errorf("unknown tool %q", a.Tool)
 	}
+}
+
+func (t *Tools) execCLI(ctx context.Context, name string, args ...string) (string, error) {
+	path := filepath.Join("/usr/local/bin", name)
+	if _, err := os.Stat(path); err == nil {
+		name = path
+	}
+	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, name, args...).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
 }
 
 func (t *Tools) runShell(ctx context.Context, a Action) (string, error) {
@@ -205,50 +250,6 @@ func (t *Tools) runList(a Action) (string, error) {
 		return "(empty directory)", nil
 	}
 	return truncate(strings.Join(names, "\n"), maxOutput), nil
-}
-
-func (t *Tools) runMemory(ctx context.Context, a Action) (string, error) {
-	if t.MemoryURL == "" {
-		return "memory search is disabled", nil
-	}
-	query := actionArgStr(a.Args, "query", "")
-	if query == "" {
-		return "", fmt.Errorf("memory_search needs a query")
-	}
-	k := actionArgInt(a.Args, "k", 5)
-	if k < 1 || k > 10 {
-		k = 5
-	}
-	body, _ := json.Marshal(map[string]any{"query": query, "k": k})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.MemoryURL+"/search", bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := t.HTTP.Do(req)
-	if err != nil {
-		return "memory service unreachable: " + err.Error(), nil
-	}
-	defer resp.Body.Close()
-	var out struct {
-		Results []struct {
-			Title string  `json:"title"`
-			Text  string  `json:"text"`
-			Score float64 `json:"score"`
-			Path  string  `json:"path"`
-		} `json:"results"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
-		return "", fmt.Errorf("decode memory search: %w", err)
-	}
-	if len(out.Results) == 0 {
-		return "(no results)", nil
-	}
-	var sb strings.Builder
-	for i, r := range out.Results {
-		fmt.Fprintf(&sb, "%d. %s (score %.2f, %s)\n   %s\n", i+1, r.Title, r.Score, r.Path, truncate(strings.TrimSpace(r.Text), 240))
-	}
-	return truncate(sb.String(), maxOutput), nil
 }
 
 // saRandSuffix is a short random suffix for published message ids, so two

@@ -61,6 +61,42 @@ goal → plan (≤8 steps)
 | `replan` | `{"reason": "…"}` | the plan no longer fits |
 | `finish` | `{"summary": "…", "ok": true}` | the goal is done (or failed) |
 
+## Tool plugins (internal extension API)
+
+PR #952 adds a separate extension point for tools that run inside a
+superagent round. A `ToolPlugin` declares a `ToolManifest` and implements
+`Execute(ctx, ToolEnv, map[string]any)`. `ToolEnv` carries the work dir, job
+ID, HTTP client, resolved settings and optional command runner. These are
+not bus plugins: they do not register a plugind listener or queue.
+
+- `ValidateToolManifest` requires a kebab-case ID, non-empty name, summary
+  and argument sketch, a tool name matching `[a-z][a-z0-9_]*`, and valid
+  shared settings fields. Field keys are unique `[a-z0-9_]+`; types,
+  defaults, bounds, enum options and model roles use `plugin.ValidateFields`.
+- Stored configuration is keyed by manifest ID. `ToolPluginEnabled` uses a
+  non-nil stored `Enabled` switch, otherwise the manifest's `DefaultEnabled`.
+  `ToolPluginValues` starts with non-nil field defaults and overlays stored
+  values; a nil default leaves the key absent until storage supplies it.
+  Stored-value type/bounds validation is `plugin.ValidateValues`, not an
+  implicit part of value resolution.
+- These helpers do not themselves add CLI flags, dashboard controls or an
+  ACTION registration. A runtime caller must load the config, check
+  enablement, build `ToolEnv`, and register/dispatch the tool.
+
+Bounded example using the existing opt-in Discord declaration (inside
+`internal/superagent`):
+
+```go
+m := (discordTool{}).Manifest() // ID "discord", DefaultEnabled false
+err := ValidateToolManifest(m)  // nil for this manifest
+on := true
+cfg := map[string]plugin.PluginConfig{
+    "discord": {Enabled: &on, Values: map[string]any{"notify_bin": "/usr/local/bin/jarvis-discord"}},
+}
+enabled := ToolPluginEnabled(m, cfg) // true
+values := ToolPluginValues(m, cfg)   // stored notify_bin; jobs_bin defaults to ""
+```
+
 ## Safety (the Guard)
 
 The same fail-safe philosophy as NoBrakes (`docs/nobrakes/safety.md`):
@@ -76,7 +112,15 @@ another way" — never to "did something destructive".
   under the work dir stay allowed.
 - **No pushing to main/master** from the agent's shell (repo rule).
 - **Path confinement**: file-tool paths resolve against the work dir and
-  must stay inside it (plus any `ExtraDirs`); `..` escapes are blocked.
+  must stay inside it (plus any `ExtraDirs`). Symlinks are resolved before
+  the `..` and prefix checks, including for a new file whose parent does not
+  exist yet; escapes are blocked.
+- **Job-store writes**: literal absolute and relative path fields are
+  canonicalized before the write check. The own-worktree exception applies
+  only when the resolved path remains under `/var/lib/jarvis/trees`; a
+  symlink or `..` escape is not hidden by that exception. This is a bounded
+  literal-field scanner, not a full shell parser (command substitution and
+  quoted paths containing whitespace are outside its coverage).
 - `--no-guard` disables all of it (not recommended; the queue driver
   never passes it).
 
@@ -136,7 +180,7 @@ go test ./internal/superagent/ ./internal/agentjob/ ./cmd/jarvis-jobs/
   missing block, bad JSON, missing tool), arg helpers.
 - `guard_test.go`: every blocked pattern, the allowed cases (relative
   rm, in-dir rm, feature-branch pushes), path confinement incl. `..`
-  escapes and extra dirs.
+  escapes, symlink resolution, extra dirs, and canonical job-store writes.
 - `tools_test.go`: shell (exit codes, work dir, timeout, BLOCKED),
   write/read/list windows, escape attempts, memory_search (live
   httptest server + unreachable degradation), web_fetch, truncation.

@@ -76,6 +76,16 @@ depends_on:
   they run `jarvis-photo` as code and wait for `image.generate`, not on
   the brain. The `jarvis-swap` round guard applies the same exclusion,
   so a photo executor cannot deadlock the window it is waiting for.
+- **Stale-marker recovery** (2026-12-31): the window decision receives
+  `BrainUp` (the brain answered its health probe on this tick) and
+  `SwapBusy` (jarvis-swap is inside an out/in section right now). When an
+  open marker has `BrainUp && !SwapBusy`, `DecideWindow` closes it with
+  reason `stale window state (brain is serving and no swap is in flight)`
+  instead of holding it for `max_window`. A marker written at the start of
+  `out` is legitimate for those seconds, so `SwapBusy` keeps that case held.
+  This fixes the 2026-12-25 failure where a marker left by an aborted
+  `jarvis-swap out` held the window for `max_window` and
+  `photo-verify-920-20261225` timed out.
 - **Game watchdog**: a Steam game revokes GPU leases and swaps the brain
   out; a Sunshine desktop stream does not.
 - **Build-slot pool** (card lw-4): a `brain-slot` device whose count is
@@ -222,7 +232,9 @@ depends_on:
   (grace 0 for `--game`), and `in` calls
   `POST /v1/models/brain/resume` once the brain is serving — after
   `/health` answers 200 plus the API check on the start path, after
-  the `brain_up` check when it is already serving.
+  the `brain_up` check when it is already serving. `in` stops art and
+  bench on both paths (brain already serving and brain down), so a closed
+  window never leaves an art container behind.
 - `POST /voice/session/preempt` on the voice service (outbound, vc-4):
   resourced calls it when a game takes a call's window, so the call says
   its goodbye before the swap. Body `{"reason", "notice"}` (mu-8): the

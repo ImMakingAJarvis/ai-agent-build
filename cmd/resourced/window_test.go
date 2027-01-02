@@ -291,6 +291,7 @@ func TestWindowLifecycle(t *testing.T) {
 	w := &world{depth: map[string]int{queue.CapQueueName("image.generate"): 2}}
 	pub := &fakePub{}
 	wc := newTestWindowController(t, swap, w, pub)
+	wc.brainUp = func(context.Context) bool { return false }
 	ctx := context.Background()
 
 	// 1) Work queued, brain idle → the window opens for the one
@@ -341,6 +342,7 @@ func TestWindowUnackedKeepsWindowOpen(t *testing.T) {
 	swap := &fakeSwap{}
 	w := &world{depth: map[string]int{queue.CapQueueName("image.generate"): 1}}
 	wc := newTestWindowController(t, swap, w, &fakePub{})
+	wc.brainUp = func(context.Context) bool { return false }
 	ctx := context.Background()
 
 	wc.tick(ctx) // open
@@ -369,6 +371,7 @@ func TestWindowUnackedKeepsWindowOpen(t *testing.T) {
 	swap2 := &fakeSwap{}
 	w2 := &world{depth: map[string]int{queue.CapQueueName("image.generate"): 1}, uaErr: errors.New("mgmt down")}
 	wc2 := newTestWindowController(t, swap2, w2, &fakePub{})
+	wc2.brainUp = func(context.Context) bool { return false }
 	wc2.tick(ctx) // open (ready 1)
 	w2.setDepth(map[string]int{})
 	swap2.backdate(10 * time.Minute)
@@ -406,6 +409,7 @@ func TestWindowBrainWaitCloses(t *testing.T) {
 	swap := &fakeSwap{}
 	w := &world{depth: map[string]int{queue.CapQueueName("image.generate"): 1}}
 	wc := newTestWindowController(t, swap, w, &fakePub{})
+	wc.brainUp = func(context.Context) bool { return false }
 	ctx := context.Background()
 
 	wc.tick(ctx) // open (a ready job does not block the open — only running does)
@@ -429,6 +433,7 @@ func TestWindowBrainWaitCloses(t *testing.T) {
 	swap2 := &fakeSwap{}
 	w2 := &world{depth: map[string]int{queue.CapQueueName("image.generate"): 1}}
 	wc2 := newTestWindowController(t, swap2, w2, &fakePub{})
+	wc2.brainUp = func(context.Context) bool { return false }
 	wc2.tick(ctx)
 	w2.mu.Lock()
 	w2.ready = []resources.ReadyJob{{ID: "brain-7", ReadySince: now.Add(-5 * time.Minute)}}
@@ -447,6 +452,7 @@ func TestWindowBrainWaitCloses(t *testing.T) {
 	swap3 := &fakeSwap{}
 	w3 := &world{depth: map[string]int{queue.CapQueueName("image.generate"): 1}}
 	wc3 := newTestWindowController(t, swap3, w3, &fakePub{})
+	wc3.brainUp = func(context.Context) bool { return false }
 	wc3.tick(ctx)
 	w3.mu.Lock()
 	w3.ready = []resources.ReadyJob{{ID: "stale-1", ReadySince: now.Add(-24 * time.Hour)}}
@@ -497,6 +503,27 @@ func TestWindowStaleMarker(t *testing.T) {
 	wc.tick(context.Background())
 	if swap.open || swap.closeCalls != 1 {
 		t.Fatalf("stale marker: open=%v closes=%d, want closed", swap.open, swap.closeCalls)
+	}
+}
+
+// TestTickStaleMarkerCloses: an open marker left by an aborted out is
+// stale when the brain is serving and no swap is in flight.
+func TestTickStaleMarkerCloses(t *testing.T) {
+	swap := &fakeSwap{
+		open:     true,
+		forCaps:  []string{"image.generate"},
+		openedAt: time.Now().Add(-5 * time.Minute),
+	}
+	w := &world{depth: map[string]int{queue.CapQueueName("image.generate"): 1}}
+	wc := newTestWindowController(t, swap, w, &fakePub{})
+	wc.brainUp = func(context.Context) bool { return true }
+
+	wc.tick(context.Background())
+	if swap.open || swap.closeCalls != 1 {
+		t.Fatalf("stale marker: open=%v closes=%d, want one close", swap.open, swap.closeCalls)
+	}
+	if !strings.Contains(wc.last.Reason, "stale window state") {
+		t.Fatalf("close reason = %q, want it to contain stale window state", wc.last.Reason)
 	}
 }
 

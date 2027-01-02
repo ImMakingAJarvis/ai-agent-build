@@ -20,7 +20,9 @@ depends_on: []
 SQLite + all-MiniLM-L6-v2 (ONNX) embeddings over everything the agent
 produces. The agent searches it before grepping ("what did we do about
 X"); chat and voice use it for context; `jarvis-notes add` pushes notes in
-immediately.
+immediately. Discord conversation entries are indexed separately as
+owner-scoped `chat` documents so prior chat is searchable without exposing
+one user's turns to another.
 
 Two processes write this one database: this service (a note push, a
 `/reindex` call) and the `memory-reindex` container's 15-minute pass.
@@ -31,7 +33,8 @@ other writer rather than to avoid it.
 ## Interfaces
 
 - `POST /search {query, k, source?, owner?}`, `POST /index`, `GET /stats`,
-  `GET /health`. `owner` (mu-5, docs/multi-user.md §6) scopes the results:
+  `GET /health`. `source=chat` selects Discord conversation entries;
+  `owner` (mu-5, docs/multi-user.md §6) scopes the results:
   a chunk is returned only when `meta.owner` is that user (a chunk without
   `meta.owner` reads as `nathan`) or it is a `repo-doc`, which everyone
   sees. Absent/empty `owner` searches unscoped. Job chunks carry the
@@ -44,6 +47,9 @@ other writer rather than to avoid it.
 ## Configuration
 
 - `MEMORY_HOST`, `MEMORY_PORT`. Code from `/opt/jarvis-memory` (ro).
+- `JARVIS_CHAT_NOTES_DIR` — directory containing `discord-*.md` logs; compose
+  sets it to the read-only `notes/conversations` mount in both memory
+  containers. `JARVIS_REPO_DIR` remains the repo-doc root.
 - Write-path constants live at the top of the script, not in the env:
   `BUSY_TIMEOUT_MS` (15 s — how long sqlite waits for the lock),
   `WRITE_RETRIES` / `RETRY_BACKOFF_S` (the retry ladder on top of that).
@@ -53,6 +59,10 @@ other writer rather than to avoid it.
 
 - `~/.local/share/jarvis/memory/memory.db` (+ `-wal`, `-shm`, WAL mode)
   and the ONNX model. One bind-mounted copy, written by both containers.
+- Discord logs are read from the read-only `notes/conversations` mount and
+  stored as `chat` docs with stable `discord-<date>.md#<entry>` paths and
+  `meta.owner`/`meta.role`. They are skipped by the unscoped `repo-doc`
+  indexer to prevent cross-user disclosure.
 - **Write path** (`MemoryStore`): every connection sets
   `busy_timeout`/`journal_mode=WAL`/`synchronous=NORMAL`; every write runs
   under one in-process lock, is retried with backoff on
@@ -68,10 +78,11 @@ other writer rather than to avoid it.
 
 ## Deploy
 
-Copy `scripts/memory_service.py` to `/opt/jarvis-memory`, update
-`DEPLOYED_FROM`, then
+Copy `scripts/memory_service.py` from main to `/opt/jarvis-memory`, update
+`DEPLOYED_FROM`, then recreate both services so the chat notes mount and
+environment take effect (a plain restart keeps the old container config):
 
-    docker compose restart memory memory-reindex
+    docker compose build memory && docker compose up -d memory memory-reindex
 
 **Do not run `scripts/install_memory.sh`** — it enables the legacy host
 units, which would fight the containers for :8101.
@@ -85,6 +96,10 @@ units, which would fight the containers for :8101.
       -d '{"source":"repo-doc","path":"notes/agent/probe.md","title":"probe.md","text":"probe","meta":{}}'
     jarvis-notes add system "probe"        # -> "graph: indexed N chunk(s)"
     python3 scripts/test_memory_service_lock.py   # write-path tests, no model needed
+    docker exec jarvis-memory python3 -c 'import urllib.request; print(urllib.request.urlopen("http://memory:8101/stats").read().decode())'
+
+After a reindex, `by_source` must include `chat`; a `POST /search` with
+`source="chat"` and an owner returns only that owner's Discord entries.
 
 ## Failure modes
 
@@ -101,3 +116,10 @@ units, which would fight the containers for :8101.
 - A long-lived connection can keep reporting "database is locked" after
   another process's write session ends badly — a new connection writes
   fine. The retry ladder takes a fresh connection for exactly this.
+- A missing `JARVIS_CHAT_NOTES_DIR` mount makes `index_chat` return zero;
+  the reindex prune must not treat that as permission to delete existing
+  chat docs. Recreate both memory containers with the mount before judging
+  the source empty.
+- Discord logs over the 16 MB chat cap are skipped and logged; they are not
+  silently indexed as unscoped repo docs. Increase the cap or rotate the
+  log rather than exposing the whole file to every user.
