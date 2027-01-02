@@ -241,8 +241,16 @@ func (a *Agent) plan(ctx context.Context, goal string, doneNotes []string, reaso
 
 // executorPrompt is the system prompt for one step.
 func (a *Agent) executorPrompt(goal string, plan Plan, doneNotes []string) string {
+	specs := Specs()
+	workdir := ""
+	if a.Tools != nil {
+		specs = a.Tools.Specs()
+		if a.Tools.Guard != nil {
+			workdir = a.Tools.Guard.WorkDir
+		}
+	}
 	var b strings.Builder
-	b.WriteString("You are an autonomous executor agent. Work in the directory: " + a.Tools.Guard.WorkDir + "\n\n")
+	b.WriteString("You are an autonomous executor agent. Work in the directory: " + workdir + "\n\n")
 	b.WriteString("Goal:\n" + goal + "\n\nPlan:\n" + plan.String() + "\n\n")
 	if len(doneNotes) > 0 {
 		b.WriteString("Steps already completed (verified):\n")
@@ -252,7 +260,7 @@ func (a *Agent) executorPrompt(goal string, plan Plan, doneNotes []string) strin
 		b.WriteString("\n")
 	}
 	b.WriteString("Tools:\n")
-	for _, s := range Specs() {
+	for _, s := range specs {
 		fmt.Fprintf(&b, "- %s: %s\n", s.Name, s.Description)
 	}
 	b.WriteString(`
