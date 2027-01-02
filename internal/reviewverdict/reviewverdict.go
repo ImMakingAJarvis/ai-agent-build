@@ -114,8 +114,10 @@ func validate(v Verdict) error {
 	return nil
 }
 
-// normalize drops malformed comments, caps the result, and fills in the
-// stable IDs and default severity used by both JSON parsing entry points.
+// normalize drops malformed comments, caps the result, and assigns stable
+// IDs and default severity used by both JSON parsing entry points. IDs are
+// local to the verdict, so every retained comment gets F1..Fn in input order;
+// supplied IDs are replaced to prevent duplicates and generated-ID collisions.
 func normalize(v *Verdict) error {
 	kept := make([]ghreview.Comment, 0, len(v.Comments))
 	for _, c := range v.Comments {
@@ -128,9 +130,7 @@ func normalize(v *Verdict) error {
 		if c.Severity != SeverityBlocker && c.Severity != SeverityMinor {
 			return fmt.Errorf("%w: got %q", ErrBadSeverity, c.Severity)
 		}
-		if c.ID == "" {
-			c.ID = fmt.Sprintf("F%d", len(kept)+1)
-		}
+		c.ID = fmt.Sprintf("F%d", len(kept)+1)
 		kept = append(kept, c)
 		if len(kept) == maxComments {
 			break

@@ -42,6 +42,21 @@ type Image struct {
 	Seconds float64 `json:"seconds"`
 }
 
+// Model names accepted by GenerateWith.
+const (
+	ModelZImage = "zimage"
+	ModelKlein  = "klein"
+)
+
+// Options controls the optional model and seed inputs. A non-zero Seed also
+// implies HasSeed, so Options{Seed: 42} is sufficient; HasSeed still allows
+// an explicitly requested zero seed.
+type Options struct {
+	Model   string
+	Seed    int64
+	HasSeed bool
+}
+
 // ErrBusy means a generation is already running (HTTP 409).
 type ErrBusy struct{ Detail string }
 
@@ -73,9 +88,28 @@ func NewWithURL(base string) *Client {
 // the service default (square 1024x1024). An image takes tens of seconds
 // on the 4090; give the context a few minutes.
 func (c *Client) Generate(ctx context.Context, prompt, size string) (*Image, error) {
+	return c.GenerateWith(ctx, prompt, size, Options{}, nil)
+}
+
+// GenerateWith runs one photo generation with optional model and seed
+// inputs. Only ModelZImage and ModelKlein are accepted; an unknown model is
+// rejected before any HTTP request is made.
+func (c *Client) GenerateWith(ctx context.Context, prompt, size string, opt Options, refs []string) (*Image, error) {
+	if opt.Model != "" && opt.Model != ModelZImage && opt.Model != ModelKlein {
+		return nil, &ErrUnavailable{Detail: fmt.Sprintf("unknown model %q (want zimage or klein)", opt.Model)}
+	}
 	reqBody := map[string]any{"prompt": prompt}
 	if size != "" {
 		reqBody["size"] = size
+	}
+	if opt.Model != "" {
+		reqBody["model"] = opt.Model
+	}
+	if opt.HasSeed || opt.Seed != 0 {
+		reqBody["seed"] = opt.Seed
+	}
+	if len(refs) > 0 {
+		reqBody["refs"] = refs
 	}
 	return c.post(ctx, reqBody)
 }
@@ -89,14 +123,7 @@ func (c *Client) Generate(ctx context.Context, prompt, size string) (*Image, err
 // one, and can take longer: the first call after a restart also loads the
 // model.
 func (c *Client) GenerateRef(ctx context.Context, prompt, size string, refs []string) (*Image, error) {
-	reqBody := map[string]any{"prompt": prompt, "model": "klein"}
-	if size != "" {
-		reqBody["size"] = size
-	}
-	if len(refs) > 0 {
-		reqBody["refs"] = refs
-	}
-	return c.post(ctx, reqBody)
+	return c.GenerateWith(ctx, prompt, size, Options{Model: ModelKlein}, refs)
 }
 
 // Health asks the service for /health and reports whether the model is

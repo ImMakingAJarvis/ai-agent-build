@@ -247,3 +247,64 @@ func TestNoPostStep(t *testing.T) {
 		t.Errorf("Data[post_step] = %v without a post step", res.Data)
 	}
 }
+
+// TestStaleTimeoutMarkerDoesNotBlockRetry: a timeout from an earlier request
+// is not proof that this request already did work. A retry with the same
+// correlation id must run the handler and replace the stale marker with its
+// own completed Result.
+func TestStaleTimeoutMarkerDoesNotBlockRetry(t *testing.T) {
+	outDir := t.TempDir()
+	corr := "photo-retry"
+	if err := writeMarker(outDir, corr, queue.Result{
+		Status: queue.ResultTimeout,
+		Error:  "deadline passed before the worker picked up the request",
+	}); err != nil {
+		t.Fatalf("write stale marker: %v", err)
+	}
+	called := false
+	w := New(Config{Cap: "echo", Name: "echo@cpu", Model: "echo",
+		Handler: fakeHandler{res: queue.Result{Status: queue.ResultOK}, side: func(queue.Message) {
+			called = true
+		}}})
+	req := queue.Message{ID: "new-request", CorrelationID: corr, Capability: "echo", OutDir: outDir}
+	res := deliverPostStep(t, w, req)
+	if !called {
+		t.Error("handler was not called for a retry with a stale timeout marker")
+	}
+	if res.Status != queue.ResultOK {
+		t.Errorf("status = %q, want the new request's ok result", res.Status)
+	}
+}
+
+// TestDeadlineTimeoutIsNotCached: an expired request is answered without
+// creating a done marker, so a later request with the same correlation id can
+// be picked up and run.
+func TestDeadlineTimeoutIsNotCached(t *testing.T) {
+	outDir := t.TempDir()
+	corr := "expired-request"
+	called := false
+	w := New(Config{Cap: "echo", Name: "echo@cpu", Model: "echo",
+		Handler: fakeHandler{res: queue.Result{Status: queue.ResultOK}, side: func(queue.Message) {
+			called = true
+		}}})
+	deadline := time.Now().Add(-time.Minute)
+	req := queue.Message{
+		ID: "expired", CorrelationID: corr, Capability: "echo",
+		OutDir: outDir, Deadline: &deadline,
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal request: %v", err)
+	}
+	fa := &fakeAck{}
+	w.handle(context.Background(), amqp.Delivery{Body: body, Acknowledger: fa})
+	if !fa.acked {
+		t.Fatalf("delivery not acked (nacked=%v rejected=%v)", fa.nacked, fa.rejected)
+	}
+	if called {
+		t.Error("handler ran for an expired request")
+	}
+	if _, err := os.Stat(queue.DoneMarker(outDir, corr)); err == nil || !os.IsNotExist(err) {
+		t.Errorf("timeout left a done marker (stat error = %v)", err)
+	}
+}

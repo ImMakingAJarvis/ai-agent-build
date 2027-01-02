@@ -32,6 +32,7 @@ depends_on: []
 
 - Reads `review/pr-<n>/round-<r>/verdict.json` and `request.json`.
 - Reads an existing `response.json` when present and writes the updated response in the same round directory.
+- Replaces the response through a same-directory temporary file and rename, so readers see the previous or new complete JSON, never a partially written destination.
 
 ## Deploy
 

@@ -66,3 +66,7 @@ window, and `ls ~/.local/share/jarvis/photos/<id>.sent` exists.
   instead of waiting out `PHOTO_RESULT_WAIT_S` on a silent queue
   (job dash-1797872308-c389, 2026-12-21: 10-minute timeout masking
   "not enough free VRAM" / "cannot reach the art service").
+- An older pickup timeout was cached under the photo job's correlation id
+  (2026-12-31), so every retry replayed it instead of generating. The
+  capworker SDK now ignores stale timeout markers and does not cache new
+  timeouts; successful photo Results are still reused on redelivery.

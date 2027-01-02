@@ -33,6 +33,17 @@ func daemonHandler(d *chat.Discord, deps *botDeps, u users.User) func(chat.Incom
 		in.Owner = users.Resolve(u.ID)
 		in.OwnerRole = u.Role
 
+		// Commands and rate-limited messages return before handleMessage.
+		// The gateway receipt hook normally logs them; this fallback keeps
+		// direct handler consumers from losing them. Chat-bound messages are
+		// recorded by handleMessage before classification can fail.
+		chatHandled := false
+		defer func() {
+			if !chatHandled {
+				logAuditIncoming(in.Owner, in.Content)
+			}
+		}()
+
 		// One bad message must not take the process down (docs/multi-user.md
 		// §4: handlers run under recover, logging the user id).
 		defer func() {
@@ -228,6 +239,7 @@ func daemonHandler(d *chat.Discord, deps *botDeps, u users.User) func(chat.Incom
 			return
 		}
 
+		chatHandled = true
 		handleMessage(d, agent, voice, deps.mem, in, deps.history)
 	}
 }

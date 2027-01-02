@@ -5,7 +5,7 @@
 // On each owner DM it:
 //  1. Adds a 👀 reaction and starts typing (refreshed every 8 s).
 //  2. Calls the brain with a short system prompt, status line, and
-//     conversation history (last 10 turns, ≤3000 words).
+//     conversation history (a rolling suffix of at least 10,000 engine tokens).
 //  3. Replies with Notify.
 //  4. If no answer after 20 s, sends a busy notice.
 //  5. Gives up after 4 minutes with a timeout message.
@@ -55,11 +55,9 @@ const (
 	// Typing is refreshed every 8 seconds to keep the indicator alive.
 	typingInterval = 8 * time.Second
 
-	// Maximum conversation history in words.
-	maxHistoryWords = 3000
-
-	// Maximum number of recent turns to include.
-	maxTurns = 10
+	// Minimum rolling conversation history in engine tokens. The durable
+	// Markdown log is unbounded; this is the in-memory suffix sent to the brain.
+	maxHistoryTokens = 10000
 
 	// Default model for chat.
 	defaultModel = "jarvis-brain"
@@ -124,7 +122,8 @@ func main() {
 	// classify/chat calls route to the small fallback engine
 	// (FALLBACK_ENGINE_URL, the iGPU helper); NewFallbackClient is a
 	// pass-through when that is unset.
-	ollamaClient := NewFallbackClient(withRuntime(models.NewClient()))
+	primaryClient := withRuntime(models.NewClient())
+	ollamaClient := NewFallbackClient(primaryClient)
 	modelName := os.Getenv("LOCAL_MODEL")
 	if modelName == "" {
 		modelName = defaultModel
@@ -159,6 +158,16 @@ func main() {
 	// mtime poll and SIGHUP — plus the legacy env bot, which keeps running
 	// as the default owner until Nathan's record carries a secret. Chat
 	// history is per user; capability replies go to the primary bot.
+	// Replay the durable Discord log before the bots start. The primary
+	// engine supplies exact token counts for the rolling history window.
+	history := newHistoryStore()
+	history.countTokens = primaryClient.Tokenize
+	if dir, ok := conversationLogDir(); ok {
+		if err := history.Load(dir); err != nil {
+			log.Printf("jarvis-chat: conversation history: %v", err)
+		}
+	}
+
 	deps := &botDeps{
 		confDir:   confDir,
 		voice:     voice,
@@ -166,7 +175,7 @@ func main() {
 		ollama:    ollamaClient,
 		photoSvc:  photoSvc,
 		mem:       memClient,
-		history:   newHistoryStore(),
+		history:   history,
 		limiter:   newRateLimiter(brainRatePerMin),
 		agents:    make(map[string]*hermes.Agent),
 	}
@@ -246,6 +255,17 @@ func main() {
 
 func handleMessage(d sender, hAgent *hermes.Agent, voice *voices.Voice, mem *memory.Client, in chat.Incoming, hs *historyStore) {
 	content := in.Content
+	owner := users.Resolve(in.Owner)
+	// Snapshot before recording the current DM, so Chat does not receive it
+	// twice. The snapshot may end in an unanswered user turn after a failure.
+	prior := hs.Recent(owner)
+	historyContent := in.Content
+	if strings.TrimSpace(historyContent) == "" && in.AttachmentURL != "" {
+		historyContent = "[image attachment] " + in.AttachmentURL
+	}
+	// Record before image analysis, classification, or any early return.
+	hs.AppendMessage(owner, historyContent)
+	logIncoming(owner, historyContent)
 	ctx, cancel := context.WithTimeout(context.Background(), maxTimeout)
 	defer cancel()
 
@@ -403,7 +423,7 @@ func handleMessage(d sender, hAgent *hermes.Agent, voice *voices.Voice, mem *mem
 		answerCh := make(chan string, 1)
 		errCh2 := make(chan error, 1)
 		go func() {
-			a, err := hAgent.Chat(ctx, systemPrompt, hs.Recent(users.Resolve(in.Owner)), chatMsg)
+			a, err := hAgent.Chat(ctx, systemPrompt, prior, chatMsg)
 			if err != nil {
 				errCh2 <- err
 				return
@@ -465,12 +485,10 @@ func handleMessage(d sender, hAgent *hermes.Agent, voice *voices.Voice, mem *mem
 		}
 	}
 
-	// Update history: append user message + assistant reply (mu-5: kept
-	// per user, so two users never see each other's turns).
-	hs.Append(users.Resolve(in.Owner), content, answer)
-
-	// Leave a written record of the exchange.
-	logConversation(users.Resolve(in.Owner), content, answer)
+	// The incoming message was already recorded; add only the assistant
+	// answer now (mu-5: history remains per user).
+	hs.AppendAnswer(owner, answer)
+	logAssistant(owner, answer)
 
 	if err := d.Notify(ctx, answer); err != nil {
 		log.Printf("jarvis-chat: notify: %v", err)
@@ -770,36 +788,71 @@ func photoErrorMessage(err error) string {
 	return "Photo generation failed; try again in a moment."
 }
 
-// logConversation appends one exchange to the daily conversation log
-// (discord-YYYY-MM-DD.md) so the coding agent can read back what was
-// talked about. Directory comes from $JARVIS_NOTES_DIR; when the var is
-// unset it defaults to <home>/ai-agent-build/notes/conversations, and an
-// explicitly empty var disables logging (tests rely on that).
-//
-// Logging is best-effort: any failure is logged and chat goes on.
+// conversationLogDir resolves $JARVIS_NOTES_DIR. When it is unset the
+// daemon defaults to <home>/ai-agent-build/notes/conversations; an explicitly
+// empty value disables logging. Tests that forget the variable must not
+// append fake lines to the real Discord log.
 var conversationLogMu sync.Mutex
 
-// logConversation appends the exchange to the day's Discord log. mu-5:
-// the default owner keeps the historical "Nathan:" spelling; every other
-// user is tagged "[user:<id>]" (the log is append-only — earlier lines stay as
-// they were written).
-func logConversation(owner, content, answer string) {
-	speaker := "Nathan"
-	if o := users.Resolve(owner); o != users.DefaultOwner {
-		speaker = "user:" + o
-	}
+func conversationLogDir() (string, bool) {
 	dir, ok := os.LookupEnv("JARVIS_NOTES_DIR")
 	if !ok && testing.Testing() {
-		// A test that forgets JARVIS_NOTES_DIR must not append fake
-		// "Nathan: ..." lines to the real Discord log (2026-12-12).
-		return
+		return "", false
 	}
 	if !ok {
 		if home, err := os.UserHomeDir(); err == nil {
 			dir = filepath.Join(home, "ai-agent-build", "notes", "conversations")
 		}
 	}
-	if dir == "" {
+	return dir, true
+}
+
+// logIncoming and logAssistant write separate entries so an owner DM survives
+// a classification/brain failure. logConversation remains the whole-exchange
+// helper used by the question-answer path.
+func logIncoming(owner, content string) {
+	writeConversationEntry(owner, "user", content)
+}
+
+// Audit entries are for commands, Ask answers and worker replies. They are
+// deliberately not understood by the history replay parser.
+func logAuditIncoming(owner, content string) {
+	writeConversationEntry(owner, "audit", content)
+}
+
+func logAssistant(owner, answer string) {
+	writeConversationEntry(owner, "assistant", answer)
+}
+
+func logConversation(owner, content, answer string) {
+	logIncoming(owner, content)
+	logAssistant(owner, answer)
+}
+
+// writeConversationEntry appends one entry to the day's Discord log. The
+// default owner keeps the historical "Nathan:" spelling; other users are
+// tagged so replay cannot mix their history. Non-default assistant entries
+// carry the owner tag as well, which keeps interleaved bots unambiguous.
+func writeConversationEntry(owner, role, content string) {
+	owner = users.Resolve(owner)
+	speaker := "Nathan"
+	if owner != users.DefaultOwner {
+		speaker = "user:" + owner
+	}
+	if role == "audit" {
+		speaker = "Audit"
+		if owner != users.DefaultOwner {
+			speaker = "Audit(user:" + owner + ")"
+		}
+	} else if role == "assistant" {
+		if owner == users.DefaultOwner {
+			speaker = "Jarvis"
+		} else {
+			speaker = "Jarvis[user:" + owner + "]"
+		}
+	}
+	dir, ok := conversationLogDir()
+	if !ok || dir == "" {
 		return
 	}
 
@@ -820,7 +873,11 @@ func logConversation(owner, content, answer string) {
 		return
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "[%s] %s: %s\n\n[%s] Jarvis:\n%s\n\n", ts, speaker, content, ts, answer)
+	if role == "assistant" {
+		fmt.Fprintf(f, "[%s] %s:\n%s\n\n", ts, speaker, content)
+	} else {
+		fmt.Fprintf(f, "[%s] %s: %s\n\n", ts, speaker, content)
+	}
 }
 
 func typingLoop(ctx context.Context, d sender) {
@@ -855,14 +912,14 @@ func withReplyContext(in chat.Incoming) string {
 
 // buildMessages constructs the Ollama chat messages from the system prompt,
 // status line, and conversation history. Uses the default "jarvis" voice.
-func buildMessages(userMsg string, history []string) []models.ChatMessage {
+func buildMessages(userMsg string, history []hermes.HistoryEntry) []models.ChatMessage {
 	return buildMessagesWithVoice(userMsg, history, voices.Get(""))
 }
 
 // buildMessagesWithVoice constructs the Ollama chat messages using the
 // given voice's system prompt, the current status line, and conversation
 // history.
-func buildMessagesWithVoice(userMsg string, history []string, voice *voices.Voice) []models.ChatMessage {
+func buildMessagesWithVoice(userMsg string, history []hermes.HistoryEntry, voice *voices.Voice) []models.ChatMessage {
 	status := getStatusLine()
 
 	systemPrompt := voice.SystemPrompt
@@ -874,18 +931,13 @@ func buildMessagesWithVoice(userMsg string, history []string, voice *voices.Voic
 		{Role: "system", Content: systemPrompt},
 	}
 
-	// Interleave history: even indices are user, odd are assistant.
-	for i := 0; i < len(history); i += 2 {
+	// Preserve roles, including an unanswered user turn left by a failed
+	// classification or brain call.
+	for _, entry := range history {
 		messages = append(messages, models.ChatMessage{
-			Role:    "user",
-			Content: history[i],
+			Role:    entry.Role,
+			Content: entry.Content,
 		})
-		if i+1 < len(history) {
-			messages = append(messages, models.ChatMessage{
-				Role:    "assistant",
-				Content: history[i+1],
-			})
-		}
 	}
 
 	// Add the current message.
@@ -942,26 +994,6 @@ func tailLines(path string, n int) []string {
 		}
 	}
 	return lines
-}
-
-// pruneHistory trims the history to at most maxWords total words.
-func pruneHistory(history *[]string, maxWords int) {
-	h := *history
-	totalWords := 0
-	for _, turn := range h {
-		totalWords += strings.Count(turn, " ") + 1
-	}
-
-	// Remove oldest turns until under the limit.
-	for totalWords > maxWords && len(h) >= 2 {
-		totalWords -= strings.Count(h[0], " ") + 1
-		h = h[1:]
-		if len(h) >= 2 {
-			totalWords -= strings.Count(h[0], " ") + 1
-			h = h[1:]
-		}
-	}
-	*history = h
 }
 
 // loadEnvFile fills in unset variables from the env file, if it exists.

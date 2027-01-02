@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -78,5 +79,57 @@ func TestReply(t *testing.T) {
 				t.Errorf("error = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestReplyNewestRound(t *testing.T) {
+	share := t.TempDir()
+	writeRound := func(round int, headSHA string) {
+		t.Helper()
+		dir := reviewround.Dir(share, 9, round)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir round %d: %v", round, err)
+		}
+		verdict := `{"verdict":"changes_requested","summary":"Please fix the findings.","comments":[{"path":"main.go","line":10,"body":"first finding","id":"F1"}]}`
+		request := fmt.Sprintf(`{"pr":9,"round":%d,"head_sha":%q}`, round, headSHA)
+		if err := os.WriteFile(filepath.Join(dir, "verdict.json"), []byte(verdict), 0o644); err != nil {
+			t.Fatalf("write verdict for round %d: %v", round, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "request.json"), []byte(request), 0o644); err != nil {
+			t.Fatalf("write request for round %d: %v", round, err)
+		}
+	}
+	writeRound(2, "sha2")
+	writeRound(10, "sha10")
+
+	prDir := filepath.Join(share, "review", "pr-9")
+	for _, name := range []string{"round-notes", "round-99-draft", "round-11-backup"} {
+		if err := os.MkdirAll(filepath.Join(prDir, name), 0o755); err != nil {
+			t.Fatalf("mkdir unrelated directory %s: %v", name, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(prDir, "round-100"), []byte("not a round"), 0o644); err != nil {
+		t.Fatalf("write unrelated file: %v", err)
+	}
+
+	if err := run([]string{"9", "--finding", "F1", "--fixed", "removed the nil deref", "--round", "0"}, share, io.Discard); err != nil {
+		t.Fatalf("newest-round answer: %v", err)
+	}
+	resp, err := reviewround.ReadResponse(reviewround.Dir(share, 9, 10))
+	if err != nil {
+		t.Fatalf("read newest response: %v", err)
+	}
+	if resp.PR != 9 || resp.Round != 10 || resp.HeadSHA != "sha10" {
+		t.Errorf("response metadata = PR %d round %d sha %q", resp.PR, resp.Round, resp.HeadSHA)
+	}
+	if len(resp.Answers) != 1 {
+		t.Fatalf("answers = %d, want 1", len(resp.Answers))
+	}
+	answer := resp.Answers[0]
+	if answer.Finding != "F1" || answer.Outcome != "fixed" || answer.Text != "removed the nil deref" {
+		t.Errorf("answer = %+v", answer)
+	}
+	if _, err := reviewround.ReadResponse(reviewround.Dir(share, 9, 2)); !os.IsNotExist(err) {
+		t.Errorf("older round response read error = %v, want not exist", err)
 	}
 }

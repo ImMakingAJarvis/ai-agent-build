@@ -54,7 +54,6 @@ type failedJobRow struct {
 	Age        string // "3d", "6w" — how long the failure has been sitting
 }
 
-
 // failedPage is the render data for GET /failed.
 type failedPage struct {
 	Rows  []failedJobRow
@@ -65,7 +64,7 @@ type failedPage struct {
 	// the difference between 117 corpses and a loop that is failing now.
 	Recent24 int
 	Recent7  int
-	Err   string
+	Err      string
 
 	// Causes is the triage summary: one entry per cause present in the whole
 	// store (not just the shown rows), biggest first. Filter is the ?cause=
@@ -147,13 +146,13 @@ func (s *Server) failedPage(r *http.Request) failedPage {
 		}
 		page.Rows = append(page.Rows, failedJobRow{
 			ID:         j.ID,
-			Title:      jobLabel(j, titles),
+			Title:      errorTextForDisplay(jobLabel(j, titles)),
 			Model:      j.Model,
 			Driver:     j.RanWith,
 			FinishedAt: j.FinishedAt,
 			Duration:   j.Duration,
-			Error:      strings.TrimSpace(j.Error),
-			Tail:       tail,
+			Error:      errorTextForDisplay(strings.TrimSpace(j.Error)),
+			Tail:       errorTextForDisplay(tail),
 			HasTail:    hasTail,
 			Cause:      cause,
 			Age:        failedAge(j.FinishedAt, now),
@@ -303,8 +302,6 @@ func finishedAt(j agentjob.Job) time.Time {
 	}
 	return t
 }
-
-
 
 // recentFailures counts failures finished within the last 24 h and 7 days,
 // read against now. A job with no readable finished_at counts as neither.
