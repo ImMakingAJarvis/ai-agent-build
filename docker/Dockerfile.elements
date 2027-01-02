@@ -1,0 +1,22 @@
+# Build the elements HTTP service. The build context is the repository root.
+FROM golang:1.24 AS build
+# The repository currently requires Go 1.26; let the 1.24 bootstrap download
+# the matching toolchain instead of failing with GOTOOLCHAIN=local.
+ENV GOTOOLCHAIN=auto
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/elements ./cmd/elements
+
+FROM debian:trixie-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/elements /usr/local/bin/elements
+RUN mkdir -p /data/elements && chown -R 1001:1001 /data/elements
+ENV ELEMENTS_DIR=/data/elements
+VOLUME ["/data/elements"]
+EXPOSE 8091
+USER 1001:1001
+ENTRYPOINT ["/usr/local/bin/elements"]
