@@ -132,12 +132,15 @@ func TestFixNowPreemptionSavesContext(t *testing.T) {
 	// Wait until the round is actually running.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
+		// Status flips to Running before the child starts, so also wait for
+		// its first output: a signal sent earlier kills a silent round.
 		got, _ := s.Get("a")
-		if got.Status == Running {
+		out, _ := os.ReadFile(filepath.Join(s.JobDir("a"), "transcript.txt"))
+		if got.Status == Running && strings.Contains(string(out), "starting") {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("never running: %s", got.Status)
+			t.Fatalf("never running with output: status %s, transcript %q", got.Status, out)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
