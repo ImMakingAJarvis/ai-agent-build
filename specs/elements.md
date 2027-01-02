@@ -75,7 +75,9 @@ Run `go test ./cmd/elements/ -run TestStyle`,
 `go test ./cmd/elements/ -run TestStoryboard`,
 `go test ./cmd/elements/ -run TestRunner`,
 `go test ./cmd/elements/ -run TestCaps`,
-`go test ./cmd/elements/ -run TestBrain`, and `go build ./...`. The capability
+`go test ./cmd/elements/ -run TestBrain`,
+`go test ./cmd/elements/ -run TestResearch`,
+`go test ./cmd/elements/ -run TestReferences`, and `go build ./...`. The capability
 client tests use a fake broker and do not require RabbitMQ.
 
 ## Failure modes
@@ -156,3 +158,53 @@ client tests use a fake broker and do not require RabbitMQ.
   cannot contain the standalone word `then` or more than one semicolon; one
   semicolon may separate the single action from the slow camera move. Validation
   failures are wrapped as `storyboard: scene <id>: <error>`.
+
+## Research stage
+
+- `runResearch` uses `State.Topics` when it is non-empty, otherwise
+  `defaultTopics(e.Slug)`, and saves the chosen topics back into the episode
+  state. It searches each topic with Brave (`count=8`), fetches the hits with
+  a per-run URL cache, and asks `Brain.AskJSON` for JSON claims.
+- `defaultTopics("hydrogen")` returns exactly the topics `Boyle's flammable
+  gas from metal and acid`, `Cavendish in 1766`, `Lavoisier naming it
+  water-former`, `the hydrogen spectrum and the atom`, and `hydrogen in
+  stars`. Other slugs use `history of <slug>`, `discovery of <slug>`, and
+  `<slug> in everyday life`.
+- A claim is accepted only with at least two sources on different hostnames
+  (a leading `www.` is ignored), source URLs among the fetched pages, and
+  quotes of at least 25 characters found in the corresponding page after
+  whitespace collapsing and case folding. Survivors are numbered `f1`, `f2`,
+  and so on in order.
+- Fewer than eight surviving claims returns `research: only N claim(s)
+  survived, need 8`. A successful run writes `facts.json` as `[]Fact` at the
+  episode root; `hasFacts` recognizes at least eight facts and `cleanFacts`
+  removes the file.
+- Brave and page-fetch requests use `httpClient()` (30 s timeout) and
+  `User-Agent: element-video-pipeline/1.0`. Brave sends
+  `Accept: application/json` and `X-Subscription-Token` from
+  `hermes.BraveAPIKey()`. Page responses are limited to 2 MB, script/style
+  blocks and tags are removed, whitespace is collapsed, and text is capped at
+  20,000 characters. A fetch failure drops only that source.
+
+## References stage
+
+- `runReferences` reads the scene-keyed `storyboard.json` and searches once per
+  distinct non-empty `people` or `objects` name. Commons queries use
+  `action=query`, `generator=search`, `gsrnamespace=6`, `gsrlimit=10`,
+  `prop=imageinfo`, `iiprop=url|extmetadata`, and `iiurlwidth=1024`, with the
+  shared `httpClient()` and `User-Agent: element-video-pipeline/1.0`.
+- Only case-folded `public domain`, `cc0`, `cc0 1.0`, or `pd` licences are
+  accepted. CC BY, CC BY-SA, GFDL, fair use, and every other licence are
+  skipped. The first acceptable candidate is downloaded as a thumbnail when
+  available, otherwise its original URL, into `refs/<slug>.jpg`; slugs contain
+  only lower-case ASCII letters, digits, and `-`, and are at most 40 characters.
+- `credits.json` is an array of `{key, title, file_page, author, licence, date,
+  file}` records. The file page comes from `descriptionurl`; artist and date
+  have HTML tags removed, entities unescaped, whitespace collapsed, and are
+  capped at 120 and 40 characters respectively. The licence is retained as
+  returned by Commons.
+- A name with no acceptable file is logged and skipped without failing the
+  stage, and an empty `credits.json` array is a valid completed output.
+  Search transport/HTTP/decode failures remain stage errors. `hasReferences`
+  accepts any valid credits array, including empty; `cleanReferences` removes
+  `credits.json` and `refs/`.
