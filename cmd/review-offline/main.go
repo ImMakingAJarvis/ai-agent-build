@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/facts"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/reviewlocal"
 )
 
@@ -21,7 +22,9 @@ func envOrDefault(name, fallback string) string {
 
 func main() {
 	ioDir := envOrDefault("REVIEW_IO_DIR", "/var/lib/jarvis/review-io")
-	model := envOrDefault("REVIEW_MODEL", "deepseek-v4.1-flash-1214-q2")
+	// The local reviewer is the planner model (config/facts.yaml).
+	plannerModel, _ := facts.Default().Get("planner.default")
+	model := envOrDefault("REVIEW_MODEL", plannerModel)
 	promptFile := envOrDefault("REVIEW_PROMPT_FILE", "/prompts/review-offline.md")
 
 	prompt, err := os.ReadFile(promptFile)
