@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -36,7 +37,7 @@ const (
 	planStaleAfter     = 90 * time.Second
 	planBusyStaleAfter = 45 * time.Minute
 	planHistoryMax     = 20
-	planFinishedMax    = 20
+	planFinishedMax    = 100
 )
 
 var planClockRe = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
@@ -63,6 +64,7 @@ type planService struct {
 
 type waitingPlan struct {
 	ID      string `json:"id"`
+	Link    string `json:"link"`
 	Title   string `json:"title"`
 	Status  string `json:"status"`
 	Model   string `json:"model"`
@@ -74,6 +76,7 @@ type waitingPlan struct {
 // and the page formats it.
 type finishedPlan struct {
 	ID       string `json:"id"`
+	Link     string `json:"link"`
 	Title    string `json:"title"`
 	Finished string `json:"finished"`
 	Tasks    int    `json:"tasks"`
@@ -185,6 +188,34 @@ func planRunRequested(dir string) bool {
 	return len(m) > 0
 }
 
+// planTitleRe matches the titles every kind of planning job has had: "Plan:
+// x" (uploads, the night planner, plans written by a cloud model), "Plan
+// (later): x", and the Plane bridge's "Plane: plan epic x".
+var planTitleRe = regexp.MustCompile(`^(?:Plan(?: \([^)]*\))?|Plane: plan epic):? +`)
+
+// isPlan says whether a job is a planning job. The title decides, because the
+// instructions have had several formats; the jobs a plan files are titled by
+// their own work.
+func isPlan(j agentjob.Job) bool {
+	return strings.HasPrefix(j.ID, "plane-plan_epic-") || strings.HasPrefix(j.Title, "Plan: ") || strings.HasPrefix(j.Title, "Plan (")
+}
+
+func planTitle(j agentjob.Job) string {
+	if t := planTitleRe.ReplaceAllString(j.Title, ""); t != "" {
+		return t
+	}
+	return j.ID
+}
+
+// planLink is the plan's own page, or the job's page for a plan whose id that
+// page does not take.
+func planLink(id string) string {
+	if planIDRe.MatchString(id) {
+		return "/planning/plans/" + id
+	}
+	return "/jobs/" + url.PathEscape(id)
+}
+
 // waitingPlans lists the plan jobs that have not finished.
 func (s *Server) waitingPlans() ([]waitingPlan, error) {
 	out := []waitingPlan{}
@@ -197,7 +228,7 @@ func (s *Server) waitingPlans() ([]waitingPlan, error) {
 		return out, err
 	}
 	for _, j := range jobs {
-		if !planIDRe.MatchString(j.ID) {
+		if !isPlan(j) {
 			continue
 		}
 		switch j.Status {
@@ -211,14 +242,10 @@ func (s *Server) waitingPlans() ([]waitingPlan, error) {
 				instructions = full.Instructions
 			}
 		}
+		// Only the night planner's jobs name their model here.
 		var pj planworker.Job
-		// A plan's task jobs have ids planIDRe matches too
-		// (plan-<slug>-<stamp>-<n>); only a planning job's instructions
-		// are a planworker.Job with a trigger.
-		if json.Unmarshal([]byte(instructions), &pj) != nil || pj.Trigger == "" {
-			continue
-		}
-		p := waitingPlan{ID: j.ID, Title: strings.TrimPrefix(j.Title, "Plan: "),
+		json.Unmarshal([]byte(instructions), &pj)
+		p := waitingPlan{ID: j.ID, Link: planLink(j.ID), Title: planTitle(j),
 			Status: j.Status, Model: pj.ModelID, Held: j.HeldReason}
 		if !j.CreatedAt.IsZero() {
 			p.Created = j.CreatedAt.UTC().Format(time.RFC3339)
@@ -232,10 +259,11 @@ func (s *Server) waitingPlans() ([]waitingPlan, error) {
 func planTaskJobIDs(planID string, jobs []agentjob.Job) []string {
 	out := []string{}
 	for _, j := range jobs {
-		if !strings.HasPrefix(j.ID, planID+"-t") {
+		rest, ok := strings.CutPrefix(j.ID, planID+"-")
+		if !ok {
 			continue
 		}
-		rest := strings.TrimPrefix(j.ID, planID+"-t")
+		rest = strings.TrimPrefix(rest, "t") // older plans filed <id>-<n>
 		if rest == "" || strings.TrimRight(rest, "0123456789") != "" {
 			continue
 		}
@@ -264,7 +292,7 @@ func planTaskCount(st *agentjob.Store, id string, jobs []agentjob.Job) int {
 	return len(planTaskJobIDs(id, jobs))
 }
 
-// finishedPlans lists the newest finished planning jobs, including failures.
+// finishedPlans lists the newest planning jobs that are done, failed or skipped.
 func (s *Server) finishedPlans() ([]finishedPlan, error) {
 	out := []finishedPlan{}
 	st, err := s.openAgentJobStore()
@@ -276,25 +304,18 @@ func (s *Server) finishedPlans() ([]finishedPlan, error) {
 		return out, err
 	}
 	for _, j := range jobs {
-		if !planIDRe.MatchString(j.ID) {
+		if !isPlan(j) {
 			continue
 		}
-		if j.Status != agentjob.Done && j.Status != agentjob.Failed {
-			continue
-		}
-		instructions := j.Instructions
-		if instructions == "" {
-			if full, err := st.Get(j.ID); err == nil {
-				instructions = full.Instructions
-			}
-		}
-		var pj planworker.Job
-		if json.Unmarshal([]byte(instructions), &pj) != nil || pj.Trigger == "" {
+		switch j.Status {
+		case agentjob.Done, agentjob.Failed, "skipped":
+		default:
 			continue
 		}
 		p := finishedPlan{
 			ID:     j.ID,
-			Title:  strings.TrimPrefix(j.Title, "Plan: "),
+			Link:   planLink(j.ID),
+			Title:  planTitle(j),
 			Status: j.Status,
 			Error:  j.Error,
 			Tasks:  planTaskCount(st, j.ID, jobs),
