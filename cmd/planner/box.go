@@ -22,6 +22,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/planworker"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/reviewcfg"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
 )
@@ -127,70 +128,47 @@ func (b *box) Pending() int {
 }
 
 const (
-	reviewQueueStaleAfter = 90 * time.Second
-	defaultReviewCooldown = 10 * time.Minute
+	reviewQueueStaleAfter = 15 * time.Minute
+	defaultReviewBatch    = 10
+	defaultReviewCooldown = 60 * time.Minute
 )
 
-// reviewQueueSnapshot is the review producer's queue.json. Ready may be a
-// count or an array of PRs; BatchSize is accepted for older producers.
-type reviewQueueSnapshot struct {
-	Ready           json.RawMessage `json:"ready"`
-	Reviews         json.RawMessage `json:"reviews"`
-	Batch           int             `json:"batch"`
-	BatchSize       int             `json:"batch_size"`
-	CooldownMinutes int             `json:"cooldown_minutes"`
-}
-
-func reviewQueueCount(raw json.RawMessage) int {
-	if len(raw) == 0 || string(raw) == "null" {
-		return 0
+// reviewsFromQueue reads the review producer's queue.json. A missing,
+// unreadable or stale snapshot has no ready reviews; an omitted batch size
+// uses the standard batch of ten.
+func reviewsFromQueue(path string, now time.Time) (ready, batch int) {
+	batch = defaultReviewBatch
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, batch
 	}
-	var count int
-	if json.Unmarshal(raw, &count) == nil {
-		return count
+	var q struct {
+		Updated   int64 `json:"updated"`
+		Ready     int   `json:"ready"`
+		BatchSize int   `json:"batch_size"`
 	}
-	var prs []json.RawMessage
-	if json.Unmarshal(raw, &prs) == nil {
-		return len(prs)
+	if err := json.Unmarshal(raw, &q); err != nil {
+		return 0, batch
 	}
-	return 0
-}
-
-func (b *box) reviewQueue() (reviewQueueSnapshot, bool) {
-	path := b.data("queue.json")
-	fi, err := os.Stat(path)
-	if err != nil || time.Since(fi.ModTime()) > reviewQueueStaleAfter {
-		return reviewQueueSnapshot{}, false
+	if q.BatchSize != 0 {
+		batch = q.BatchSize
 	}
-	var q reviewQueueSnapshot
-	if readJSON(path, &q) != nil {
-		return reviewQueueSnapshot{}, false
+	if now.Sub(time.Unix(q.Updated, 0)) > reviewQueueStaleAfter {
+		return 0, batch
 	}
-	return q, true
+	return q.Ready, batch
 }
 
 func (b *box) Reviews() (int, int) {
-	q, ok := b.reviewQueue()
-	if !ok {
-		return 0, 0
-	}
-	ready := reviewQueueCount(q.Ready)
-	if ready == 0 && len(q.Reviews) > 0 {
-		ready = reviewQueueCount(q.Reviews)
-	}
-	batch := q.Batch
-	if batch == 0 {
-		batch = q.BatchSize
-	}
-	return ready, batch
+	return reviewsFromQueue(filepath.Join(b.share, "review", "queue.json"), time.Now())
 }
 
 func (b *box) ReviewCooldown() time.Duration {
-	q, ok := b.reviewQueue()
-	if ok && q.CooldownMinutes > 0 {
-		return time.Duration(q.CooldownMinutes) * time.Minute
+	cfg, err := reviewcfg.Load(env("REVIEW_CONFIG", "/config/review.yaml"))
+	if err != nil {
+		return defaultReviewCooldown
 	}
-	return defaultReviewCooldown
+	return time.Duration(cfg.Batch.CooldownMinutes) * time.Minute
 }
 
 func (b *box) waiting() []agentjob.Job {
@@ -383,7 +361,7 @@ func (b *box) publish(s planner.Settings, st planner.State) {
 	b.mu.Unlock()
 	pending := max(b.Pending()-running, 0)
 	out := map[string]any{"updated": time.Now().Unix(), "phase": st.Phase, "reason": st.Reason,
-		"pending_plans": pending, "running_plans": running, "note": st.Note}
+		"serving": st.Serving, "pending_plans": pending, "running_plans": running, "note": st.Note}
 	if !st.StartedAt.IsZero() {
 		out["started_at"] = st.StartedAt.Unix()
 	}

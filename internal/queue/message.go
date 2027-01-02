@@ -191,11 +191,12 @@ type Result struct {
 
 // DoneMarker returns the path of the idempotency marker for a request:
 // <out_dir>/.done-<correlation_id>. A capability handler must check for this
-// file before doing work — if it exists, the request already finished (this
-// is a redelivery), and the handler must not redo it (plan invariant 4,
-// "idempotent by correlation_id"). The capworker SDK (EVB-19) writes the
-// marker after a successful run and checks it before one; this function
-// fixes the path convention so every worker and every test agrees on it.
+// file before doing work — if it holds a completed Result, the request already
+// finished (this is a redelivery), and the handler must not redo it (plan
+// invariant 4, "idempotent by correlation_id"). Timeout markers are not
+// completions and are ignored. The capworker SDK (EVB-19) writes the marker
+// after a completed run and checks it before one; this function fixes the path
+// convention so every worker and every test agrees on it.
 func DoneMarker(outDir, correlationID string) string {
 	return filepath.Join(outDir, ".done-"+correlationID)
 }

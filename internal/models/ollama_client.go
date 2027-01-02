@@ -205,9 +205,9 @@ func (c *Client) llamaGenerate(model, prompt string) (*GenerateResponse, error) 
 		} `json:"usage"`
 		// timings is a llama.cpp extension (non-streaming only).
 		Timings struct {
-			PromptN  int     `json:"prompt_n"`
-			PromptMs float64 `json:"prompt_ms"`
-			PredictN int     `json:"predicted_n"`
+			PromptN   int     `json:"prompt_n"`
+			PromptMs  float64 `json:"prompt_ms"`
+			PredictN  int     `json:"predicted_n"`
 			PredictMs float64 `json:"predicted_ms"`
 		} `json:"timings"`
 	}
@@ -297,7 +297,7 @@ type RunningModel struct {
 }
 
 func (c *Client) ListRunning() ([]RunningModel, error) {
-	resp, err := c.http.Get(c.baseURL+"/api/tags")
+	resp, err := c.http.Get(c.baseURL + "/api/tags")
 	if err != nil {
 		return nil, fmt.Errorf("GET /api/tags: %w", err)
 	}
@@ -490,6 +490,51 @@ func (c *Client) Chat(model string, messages []ChatMessage) (string, error) {
 		return "", errors.New("chat response had no choices")
 	}
 	return cr.Choices[0].Message.Content, nil
+}
+
+// TokenizeRequest is the body accepted by llama.cpp and Strata's
+// /v1/tokenize endpoint.
+type TokenizeRequest struct {
+	Content string `json:"content"`
+}
+
+// TokenizeResponse is the relevant part of the tokenize response. Some
+// engines return count directly; others only return the token IDs.
+type TokenizeResponse struct {
+	Count  int   `json:"count"`
+	Tokens []int `json:"tokens"`
+}
+
+// Tokenize returns the engine's exact token count for content. The chat
+// history store uses this instead of estimating tokens from words.
+func (c *Client) Tokenize(content string) (int, error) {
+	body, err := json.Marshal(TokenizeRequest{Content: content})
+	if err != nil {
+		return 0, fmt.Errorf("marshal tokenize request: %w", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, c.baseURL+"/v1/tokenize", bytes.NewReader(body))
+	if err != nil {
+		return 0, fmt.Errorf("build tokenize request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	c.authorize(req)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("POST /v1/tokenize: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return 0, fmt.Errorf("/v1/tokenize returned %d: %s", resp.StatusCode, b)
+	}
+	var tr TokenizeResponse
+	if err := json.NewDecoder(resp.Body).Decode(&tr); err != nil {
+		return 0, fmt.Errorf("decode tokenize response: %w", err)
+	}
+	if tr.Count == 0 && len(tr.Tokens) > 0 {
+		tr.Count = len(tr.Tokens)
+	}
+	return tr.Count, nil
 }
 
 // ChatPlan sends one non-streaming completion for long-form work — a

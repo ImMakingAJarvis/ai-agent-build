@@ -421,3 +421,59 @@ func TestYieldContinuation(t *testing.T) {
 		t.Fatalf("job = %q waitOn=%v, want waiting on c1", j.Status, j.WaitOn)
 	}
 }
+
+type dispatchFakePlugin struct {
+	tool  string
+	env   ToolEnv
+	calls int
+}
+
+func (p *dispatchFakePlugin) Manifest() ToolManifest {
+	return ToolManifest{Tool: p.tool}
+}
+
+func (p *dispatchFakePlugin) Execute(_ context.Context, env ToolEnv, args map[string]any) (string, error) {
+	p.env = env
+	p.calls++
+	if p.tool == "fake_read" {
+		value, _ := args["x"].(string)
+		return "fake: " + value, nil
+	}
+	return "plugin " + p.tool, nil
+}
+
+func TestToolsPluginDispatch(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("JARVIS_JOB_ID", "plugin-job")
+	tl := testTools(t, dir)
+	fake := &dispatchFakePlugin{tool: "fake_read"}
+	shellPlugin := &dispatchFakePlugin{tool: "shell"}
+	tl.Plugins = []ToolPlugin{fake, shellPlugin}
+	tl.PluginValues = map[string]map[string]any{
+		"fake_read": {"prefix": "value"},
+	}
+
+	obs, err := tl.Run(context.Background(), Action{Tool: "fake_read", Args: json.RawMessage(`{"x":"hi"}`)})
+	if err != nil || obs != "fake: hi" {
+		t.Fatalf("plugin dispatch: obs=%q err=%v", obs, err)
+	}
+	if fake.calls != 1 || fake.env.WorkDir != dir || fake.env.JobID != "plugin-job" {
+		t.Fatalf("plugin env: calls=%d workdir=%q job=%q", fake.calls, fake.env.WorkDir, fake.env.JobID)
+	}
+	if fake.env.Values["prefix"] != "value" || fake.env.HTTP != tl.HTTP || fake.env.Run == nil {
+		t.Fatalf("plugin environment was not built from the toolset: %+v", fake.env)
+	}
+
+	_, err = tl.Run(context.Background(), Action{Tool: "missing", Args: json.RawMessage(`{}`)})
+	if err == nil || !strings.Contains(err.Error(), "unknown tool") {
+		t.Fatalf("unknown tool: err=%v", err)
+	}
+
+	obs, err = tl.Run(context.Background(), act("shell", map[string]any{"cmd": "echo built-in"}))
+	if err != nil || !strings.Contains(obs, "built-in") {
+		t.Fatalf("built-in shell: obs=%q err=%v", obs, err)
+	}
+	if shellPlugin.calls != 0 {
+		t.Fatalf("plugin shadowed built-in shell: calls=%d", shellPlugin.calls)
+	}
+}

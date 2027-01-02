@@ -14,6 +14,7 @@ import (
 type Agent struct {
 	Model Model
 	Tools *Tools
+	Inbox *Inbox    // event sources drained before each model turn; nil disables
 	Log   io.Writer // step log; nil disables logging
 
 	MaxSteps   int           // step executions across all plans (default 20)
@@ -254,6 +255,10 @@ func (a *Agent) executorPrompt(goal string, plan Plan, doneNotes []string) strin
 	for _, s := range Specs() {
 		fmt.Fprintf(&b, "- %s: %s\n", s.Name, s.Description)
 	}
+	for _, p := range a.Tools.Plugins {
+		m := p.Manifest()
+		fmt.Fprintf(&b, "- %s: %s\n", m.Tool, m.Args)
+	}
 	b.WriteString(`
 Rules:
 - Every reply MUST end with exactly one ACTION block, nothing after it:
@@ -285,6 +290,13 @@ func (a *Agent) runStep(ctx context.Context, goal string, plan Plan, i int, step
 		{Role: "user", Content: fmt.Sprintf("Execute step %d: %s\n\nStart with your first action.", i+1, step)},
 	}
 	for turns := 0; turns < a.MaxTurns; {
+		if a.Inbox != nil {
+			events := a.Inbox.Drain(ctx)
+			if len(events) > 0 {
+				messages = append(messages, Message{Role: "user", Content: "EVENTS that arrived while you were working (act on them in this step; do not restart the plan):\n" + strings.Join(events, "\n")})
+				a.log("  turn %d: %d event(s) drained", turns+1, len(events))
+			}
+		}
 		if ctx.Err() != nil {
 			return outcome{kind: kindStepFailed, note: ctx.Err().Error()}, turns + 1, ctx.Err()
 		}

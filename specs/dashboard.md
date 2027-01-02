@@ -153,14 +153,18 @@ the next page load; it becomes selectable once `config/models.yaml` has it.
   with its summary (`agentjob.Summary`, the tail of the fixer's output) in
   a collapsed `<details class="fixnotes">` block — rendered inline it made
   every row a multi-paragraph blob (improve job errors-page-verify,
-  2026-12-20) — `/failed` (the failed band on the Queue page is a
+  2026-12-20). Fix titles and summaries normalise an old loopback engine
+  endpoint on port 11434 for display as `historical loopback engine endpoint
+  (port 11434)`; the stored text is unchanged and HTML escaping stays with
+  `html/template` — `/failed` (the failed band on the Queue page is a
   count with no way through it — this is where it goes: every job in the
   agent store with status `failed`, newest `finished_at` first, capped at
   50 rows, each with its id linked to `/jobs/{id}`, model, driver,
   finished/duration, the recorded error, and a bounded tail of that
   round's own output — the last 6 lines of ≤600 bytes of the job's
   `output.txt`, falling back to `state.json`'s summary for jobs recorded
-  before that file existed. The header tallies how many failed jobs carry
+  before that file existed. The recorded error, title and tail use the same
+  display-only loopback-endpoint normalisation as `/errors`; the header tallies how many failed jobs carry
   only an exit status (`^exit status \d+$`), which is the triage question
   this page answers, plus **a recency line** over every failed job (not
   only the 50 rows) — how many finished in the last

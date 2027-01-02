@@ -151,6 +151,7 @@ func TestTailLinesKeepsLastLinesWithinBounds(t *testing.T) {
 		t.Errorf("empty input produced a tail")
 	}
 }
+
 // TestFailedCauseBreakdown: 117 failures read as a handful of causes.
 // The biggest group leads, a cause seen once sits below it, and causes
 // past the cap are counted on one line instead of dropped silently.
@@ -173,7 +174,6 @@ func TestFailedPageRecentTally(t *testing.T) {
 		t.Errorf("page does not state the 24 h count")
 	}
 }
-
 
 // TestFailedPageLabelsUntitledSideTask: a side-task that failed has no title
 // of its own (spawn_task writes ""), so the row names the parent whose tool
@@ -199,5 +199,32 @@ func TestFailedPageLabelsUntitledSideTask(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("page missing %q", want)
 		}
+	}
+}
+
+func TestFailedPageNormalisesLoopbackTailAndEscapes(t *testing.T) {
+	s, _ := newImprovementsServer(t)
+	seedFailed(t, s, "job-engine", agentjob.Failed,
+		"exit status 1: <b>localhost:11434</b> & failure",
+		"2026-12-14T01:00:00Z",
+		"API Error: http://127.0.0.1:11434/v1\n<tail><script>alert(1)</script>")
+
+	body := failedPageBody(t, s)
+	for _, raw := range []string{"localhost", "127.0.0.1"} {
+		if strings.Contains(body, raw) {
+			t.Errorf("page still renders raw loopback address %q:\n%s", raw, body)
+		}
+	}
+	for _, want := range []string{
+		"historical loopback engine endpoint (port 11434)",
+		"&lt;b&gt;historical loopback engine endpoint (port 11434)&lt;/b&gt; &amp; failure",
+		"&lt;tail&gt;&lt;script&gt;alert(1)&lt;/script&gt;",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page missing escaped/normalised text %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "<script>alert(1)</script>") {
+		t.Errorf("recorded markup was rendered as HTML")
 	}
 }

@@ -227,9 +227,9 @@ func (a *Agent) AddHistory(role, content string) {
 // client.Chat() call in the chat handler, routing all LLM interactions
 // through Hermes.
 //
-// The history slice should contain alternating user/assistant turns:
-// [user1, assistant1, user2, assistant2, ...].
-func (a *Agent) Chat(ctx context.Context, systemPrompt string, history []string, userMessage string) (string, error) {
+// History entries carry their roles explicitly. A failed turn can leave an
+// unanswered user entry, so callers must not assume alternating pairs.
+func (a *Agent) Chat(ctx context.Context, systemPrompt string, history []HistoryEntry, userMessage string) (string, error) {
 	a.mu.Lock()
 	ollama := a.ollama
 	a.mu.Unlock()
@@ -241,18 +241,11 @@ func (a *Agent) Chat(ctx context.Context, systemPrompt string, history []string,
 	messages := []models.ChatMessage{
 		{Role: "system", Content: systemPrompt},
 	}
-	// Interleave history: even indices are user, odd are assistant.
-	for i := 0; i < len(history); i += 2 {
+	for _, entry := range history {
 		messages = append(messages, models.ChatMessage{
-			Role:    "user",
-			Content: history[i],
+			Role:    entry.Role,
+			Content: entry.Content,
 		})
-		if i+1 < len(history) {
-			messages = append(messages, models.ChatMessage{
-				Role:    "assistant",
-				Content: history[i+1],
-			})
-		}
 	}
 	messages = append(messages, models.ChatMessage{
 		Role:    "user",

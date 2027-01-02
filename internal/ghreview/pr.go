@@ -24,6 +24,40 @@ func (c Client) PRFiles(ctx context.Context, pr int) ([]string, error) {
 	return files, nil
 }
 
+// FileDiff is one changed file in a commit comparison.
+type FileDiff struct {
+	Filename string `json:"filename"`
+	Status   string `json:"status"`
+	Patch    string `json:"patch"`
+}
+
+// Compare returns the files changed between base and head.
+func (c Client) Compare(ctx context.Context, base, head string) ([]FileDiff, error) {
+	var out struct {
+		Files []FileDiff `json:"files"`
+	}
+	path := fmt.Sprintf("/repos/%s/compare/%s...%s?per_page=100", c.Repo, base, head)
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Files, nil
+}
+
+// DiffText renders the comparison as patch text for the broker.
+func DiffText(files []FileDiff) string {
+	var sb strings.Builder
+	for _, f := range files {
+		fmt.Fprintf(&sb, "diff --git a/%s b/%s\n", f.Filename, f.Filename)
+		if f.Patch == "" {
+			sb.WriteString("(no patch: binary or too large)\n")
+			continue
+		}
+		sb.WriteString(f.Patch)
+		sb.WriteByte('\n')
+	}
+	return sb.String()
+}
+
 // CIState returns the CI state at sha: "success", "pending" or "failure". It
 // combines the commit statuses with the check runs, because GitHub Actions
 // reports only check runs and leaves the combined status "pending" forever.

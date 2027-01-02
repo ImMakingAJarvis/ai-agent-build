@@ -94,6 +94,18 @@ func TestMemoryToolPlugin(t *testing.T) {
 		}
 	})
 
+	t.Run("enabled on the toolset", func(t *testing.T) {
+		tl := testTools(t, t.TempDir())
+		tl.EnableMemory("")
+		obs, err := tl.Run(context.Background(), act("memory_search", map[string]any{"query": "x"}))
+		if err != nil || obs != "memory search is disabled" {
+			t.Fatalf("Run = %q, %v", obs, err)
+		}
+		if p := New(nil, tl).executorPrompt("g", Plan{}, nil); !strings.Contains(p, "- memory_search: ") {
+			t.Fatalf("the prompt does not offer memory_search:\n%s", p)
+		}
+	})
+
 	t.Run("manifest", func(t *testing.T) {
 		manifest := tool.Manifest()
 		if err := ValidateToolManifest(manifest); err != nil {

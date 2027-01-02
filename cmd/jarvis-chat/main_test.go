@@ -231,8 +231,8 @@ func TestHandleMessage_Reply(t *testing.T) {
 	if len(h0) != 2 {
 		t.Fatalf("history len = %d, want 2", len(h0))
 	}
-	if h0[0] != "Hi Jarvis!" {
-		t.Errorf("history[0] = %q", h0[0])
+	if h0[0].Content != "Hi Jarvis!" || h0[0].Role != "user" {
+		t.Errorf("history[0] = %+v", h0[0])
 	}
 
 	// The exchange should be recorded in the conversation log.
@@ -309,7 +309,8 @@ func TestHandleMessage_Timeout(t *testing.T) {
 	defer server.Close()
 
 	t.Setenv("OLLAMA_URL", server.URL)
-	t.Setenv("JARVIS_NOTES_DIR", t.TempDir())
+	logDir := t.TempDir()
+	t.Setenv("JARVIS_NOTES_DIR", logDir)
 	client := models.NewClient()
 	hAgent := newTestHermesAgent(client)
 
@@ -333,9 +334,19 @@ func TestHandleMessage_Timeout(t *testing.T) {
 		t.Errorf("last notify should be timeout message, got: %q", d.notifyMsgs[1])
 	}
 
-	// History should be empty — no answer was received.
-	if len(hs.Recent(users.DefaultOwner)) != 0 {
-		t.Errorf("history should be empty on timeout, got %d entries", len(hs.Recent(users.DefaultOwner)))
+	// The incoming DM is retained even though no answer arrived, and is in
+	// the durable log for the next turn and after a restart.
+	history := hs.Recent(users.DefaultOwner)
+	if len(history) != 1 || history[0].Role != "user" || history[0].Content != "Hello?" {
+		t.Errorf("history after timeout = %+v, want the incoming user turn", history)
+	}
+	logName := filepath.Join(logDir, "discord-"+time.Now().Format("2006-01-02")+".md")
+	b, err := os.ReadFile(logName)
+	if err != nil {
+		t.Fatalf("conversation log: %v", err)
+	}
+	if !strings.Contains(string(b), "Nathan: Hello?") {
+		t.Errorf("conversation log %q; want the incoming DM", b)
 	}
 }
 
@@ -453,8 +464,8 @@ func TestHandleMessage_PassesReplyContextToBrain(t *testing.T) {
 		t.Fatalf("history len = %d, want 2", len(h0))
 	}
 	h1 := hs.Recent(users.DefaultOwner)
-	if h1[0] != "what was that again?" {
-		t.Errorf("history[0] = %q, want the plain user message", h1[0])
+	if h1[0].Content != "what was that again?" {
+		t.Errorf("history[0] = %q, want the plain user message", h1[0].Content)
 	}
 
 	// The conversation log records the plain exchange only.
@@ -473,7 +484,10 @@ func TestHandleMessage_PassesReplyContextToBrain(t *testing.T) {
 }
 
 func TestBuildMessages(t *testing.T) {
-	history := []string{"who are you?", "I am Jarvis."}
+	history := []hermes.HistoryEntry{
+		{Role: "user", Content: "who are you?"},
+		{Role: "assistant", Content: "I am Jarvis."},
+	}
 	msgs := buildMessages("what time is it", history)
 
 	// System + user + assistant + current user = 4 messages
@@ -491,28 +505,24 @@ func TestBuildMessages(t *testing.T) {
 	}
 }
 
-func TestPruneHistory(t *testing.T) {
-	h := []string{}
-	for i := 0; i < 100; i++ {
-		// Each turn is ~30 words.
-		h = append(h, fmt.Sprintf("user message number %d with some extra words to pad it out a bit here", i))
-		h = append(h, fmt.Sprintf("assistant reply number %d with some extra words to pad it out a bit here", i))
+func TestHistoryTokenBudget(t *testing.T) {
+	t.Setenv("JARVIS_CHAT_HISTORY_TOKENS", "10")
+	hs := newHistoryStore()
+	hs.countTokens = func(content string) (int, error) { return len(content), nil }
+	for i := 0; i < 4; i++ {
+		hs.Append(users.DefaultOwner, fmt.Sprintf("user %d", i), fmt.Sprintf("answer %d", i))
 	}
 
-	pruneHistory(&h, 3000)
-
-	// After pruning, total words should be <= 3000.
-	totalWords := 0
-	for _, turn := range h {
-		totalWords += strings.Count(turn, " ") + 1
+	history := hs.Recent(users.DefaultOwner)
+	if len(history) != 2 || history[0].Content != "user 3" || history[1].Content != "answer 3" {
+		t.Fatalf("history = %+v, want the newest complete exchange", history)
 	}
-	if totalWords > 3000 {
-		t.Errorf("pruned history has %d words, want <= 3000", totalWords)
+	total := 0
+	for _, entry := range history {
+		total += len(entry.Content)
 	}
-
-	// History should still be even (pairs of user/assistant).
-	if len(h)%2 != 0 {
-		t.Errorf("pruned history has odd length %d", len(h))
+	if total < 10 {
+		t.Errorf("history has %d tokens, want at least the 10-token budget", total)
 	}
 }
 

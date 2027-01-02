@@ -101,4 +101,16 @@ func (memoryTool) Execute(ctx context.Context, env ToolEnv, args map[string]any)
 	return truncate(sb.String(), maxOutput), nil
 }
 
+// EnableMemory registers the memory-search plugin with url ("" keeps the tool
+// but disables the search). It holds the tool in place until cmd/superagent
+// builds its plugins from settings.json.
+func (t *Tools) EnableMemory(url string) {
+	t.MemoryURL = url
+	t.Plugins = append(t.Plugins, memoryTool{})
+	if t.PluginValues == nil {
+		t.PluginValues = map[string]map[string]any{}
+	}
+	t.PluginValues["memory_search"] = map[string]any{"memory_url": url}
+}
+
 var _ ToolPlugin = memoryTool{}

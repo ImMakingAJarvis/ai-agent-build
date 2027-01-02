@@ -59,9 +59,11 @@ func Specs() []ToolSpec {
 // Tools executes the file- and shell-tools. Control tools (step_done,
 // replan, finish) are handled by the agent loop.
 type Tools struct {
-	Guard     *Guard
-	MemoryURL string // -memory-url override; cmd/superagent/main.go seeds the memory-search plugin with it
-	HTTP      *http.Client
+	Guard        *Guard
+	MemoryURL    string // -memory-url override; cmd/superagent/main.go seeds the memory-search plugin with it
+	HTTP         *http.Client
+	Plugins      []ToolPlugin
+	PluginValues map[string]map[string]any
 	// Yielded is set when a rabbitmq yield op succeeded: the run ends as
 	// "yielded" (exit 0; the agent job stays Waiting for the switchboard
 	// to wake it — the same contract as a brain round that yielded).
@@ -93,8 +95,41 @@ func (t *Tools) Run(ctx context.Context, a Action) (string, error) {
 	case "web_fetch":
 		return t.runFetch(ctx, a)
 	default:
+		args := map[string]any{}
+		if len(a.Args) > 0 {
+			if err := json.Unmarshal(a.Args, &args); err != nil {
+				return "", fmt.Errorf("tool %s: bad args: %w", a.Tool, err)
+			}
+			if args == nil {
+				args = map[string]any{}
+			}
+		}
+		for _, p := range t.Plugins {
+			if p.Manifest().Tool != a.Tool {
+				continue
+			}
+			env := ToolEnv{
+				WorkDir: t.Guard.WorkDir,
+				JobID:   os.Getenv("JARVIS_JOB_ID"),
+				HTTP:    t.HTTP,
+				Values:  t.PluginValues[a.Tool],
+				Run:     t.execCLI,
+			}
+			return p.Execute(ctx, env, args)
+		}
 		return "", fmt.Errorf("unknown tool %q", a.Tool)
 	}
+}
+
+func (t *Tools) execCLI(ctx context.Context, name string, args ...string) (string, error) {
+	path := filepath.Join("/usr/local/bin", name)
+	if _, err := os.Stat(path); err == nil {
+		name = path
+	}
+	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, name, args...).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
 }
 
 func (t *Tools) runShell(ctx context.Context, a Action) (string, error) {

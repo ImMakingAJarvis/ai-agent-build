@@ -17,21 +17,24 @@
 #      suites run for real; skips are printed so a run reports what it did
 #      not cover. The runner's docstring has the full rationale.
 #
-# No path filter, like go-ci.yml: the tests read repo config (compose,
-# facts) and a skipped gate is worse than a slow one.
+# No path filter, like go-ci.yml: the gate also runs on pushes to main,
+# because the review broker needs main's CI state before it merges; the tests
+# read repo config (compose, facts) and a skipped gate is worse than a slow one.
 
 name: python
 
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: python-${{ github.ref }}
-  cancel-in-progress: true
+  group: python-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   gate:

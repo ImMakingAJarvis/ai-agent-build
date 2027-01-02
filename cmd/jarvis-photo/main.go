@@ -10,7 +10,8 @@
 // The generation itself runs in the image-gen-worker (cmd/image-gen-worker)
 // on the capworker SDK, which makes the run idempotent by correlation id:
 // a re-run of the job resubmits the same correlation id, and the worker's
-// .done marker re-replies the stored Result instead of regenerating.
+// .done marker re-replies a stored completed Result instead of regenerating.
+// A timeout is not cached, so a retry can generate a fresh image.
 //
 // The !photo UX is unchanged: same prompt sidecars, same caption
 // (prompt, seed, size, seconds, gallery), same delivery via

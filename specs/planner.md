@@ -11,7 +11,7 @@ binaries: [cmd/planner]
 ports: ["— (no listener)"]
 docs: [docs/planning-window.md]
 assumes: [planner.default, executor.local]
-restart_on: [config/models.yaml]
+restart_on: [config/models.yaml, config/review.yaml]
 depends_on:
   - to: engine-tandem-planner
     why: "the model that plans"
@@ -71,20 +71,23 @@ mock-up.
   (`PLANWIN_DATA`):
   - `schedule.json` (read): `enabled`, `night_start`, `night_end`,
     `max_window_minutes`, `planner_model`. Missing or broken = defaults.
-  - `queue.json` (read): the review producer's snapshot. `ready` is a PR count
-    or an array of PRs (`reviews` is also accepted), `batch` (or `batch_size`)
-    is the threshold for a reviews-only window, and optional
-    `cooldown_minutes` overrides the 10-minute post-preemption cooldown.
-    Missing, broken, or older than 90 seconds means no ready reviews.
   - `requests/run-now-*.json` (read, deleted when the window opens).
   - `state.json` (written every 20 s): `updated`, `phase` (`idle`,
     `waiting_brain`, `opening`, `starting_engine`, `running`, `closing`),
-    `reason`, `started_at`, `pending_plans`, `running_plans`,
-    `next_night_window`, `note`.
+    `reason`, `serving` (`reviews` or `plans`, empty when not serving),
+    `started_at`, `pending_plans`, `running_plans`, `next_night_window`,
+    `note`.
   - `history.jsonl` (appended): `reason`, `started_at`, `ended_at`,
     `minutes`, `plans_before`, `plans_after`, `outcome` (`done`, `timeout`,
     `preempted`, `error`), `error`.
   - `mockups/<id>/`: the blind comparison (`internal/mockups`).
+- Review backlog: `~/.local/share/jarvis/review/queue.json` (read): JSON
+  `updated` (Unix seconds), `ready` (PR count), and `batch_size` (the
+  threshold for a reviews-only window). Missing, unreadable, malformed, or
+  older than 15 minutes means zero ready reviews; an omitted `batch_size`
+  defaults to 10. The post-preemption cooldown comes from
+  `REVIEW_CONFIG` (default `/config/review.yaml`), `batch.cooldown_minutes`;
+  a config load failure uses 60 minutes.
 - **Marker** `~/.local/state/jarvis/planning-hold`, refreshed every 20 s while
   a window is wanted or open. Fresh = no new brain rounds
   (`jarvis-jobs next`) and resourced keeps the window.
@@ -109,7 +112,8 @@ Window rules (`internal/planner/window.go`):
 
 - Compose env: `RESOURCED_URL`, `PLANNER_ENGINE_URL`, `ENGINE_URL`,
   `ENGINE_AUTH_FILE`; optional `PLANNER_REPO`, `PLANNER_PROMPTS_DIR`,
-  `PLANNER_MODELS_FILE`. `env_file`: `rabbitmq.env`, `discord.env`.
+  `PLANNER_MODELS_FILE`, `REVIEW_CONFIG` (default `/config/review.yaml`).
+  `env_file`: `rabbitmq.env`, `discord.env`.
 - **Kill switch**: `touch ~/.local/share/jarvis/planning/disabled`, or
   untick *Planning on* on `/planning`. An open window closes within 20 s.
 - Another planner or designer: give its registry entry the role `planner` or
@@ -147,8 +151,10 @@ End to end: upload a plan on the dashboard, press Run planning now, and watch
   deadline (the window's length + 30 minutes) starts the brain.
 - The engine image is missing: the window is refused with the brain still up,
   and the history says so.
-- The review `queue.json` is missing, broken, or stale: it reports zero ready
-  reviews, so no reviews-only window opens; existing plan windows are unchanged.
+- The review `queue.json` is missing, unreadable, malformed, or stale (older
+  than 15 minutes): it reports zero ready reviews, so no reviews-only window
+  opens; existing plan windows are unchanged. A review config load failure
+  uses the 60-minute cooldown.
 - Once the design is saved, a conversation past two fifths of the context
   drops the files it read and its earlier thinking, to leave room for cards.
   After that, 12 reads in a row are enough: the next card has to come first.
@@ -159,3 +165,16 @@ End to end: upload a plan on the dashboard, press Run planning now, and watch
   `remove_card` with a missing card ID is refused and leaves the draft unchanged.
 - The plan outgrows the context (131072 tokens): it fails and asks to split
   the request. Past two thirds the read tools are refused, so it writes.
+
+## Review windows
+
+- 10 or more ready reviews open a window at any hour with reason `reviews`;
+  fewer wait for the night window or the button, which also open for reviews
+  alone.
+- The usual rules hold: a brain round, 10 quiet minutes, and a message, call or
+  game ends the window. Reviews run first, and a `reviews` window runs only
+  reviews.
+- `serving` (`reviews`, `plans` or empty) is written to `state.json`.
+- `cooldown_minutes` applies after a review window is cut short.
+- The backlog comes from `~/.local/share/jarvis/review/queue.json`; anything
+  older than 15 minutes reads as 0 ready reviews.
