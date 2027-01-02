@@ -55,7 +55,8 @@ service to restart.
 
 ## Verify live
 
-Run `go test ./cmd/elements/ -run TestRunner`,
+Run `go test ./cmd/elements/ -run TestScript`,
+`go test ./cmd/elements/ -run TestRunner`,
 `go test ./cmd/elements/ -run TestBrain`, and `go build ./...`.
 
 ## Failure modes
