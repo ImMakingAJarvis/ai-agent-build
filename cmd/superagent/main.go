@@ -6,9 +6,11 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,17 +40,11 @@ func main() {
 		runTimeout = flag.Duration("run-timeout", 0, "whole-run deadline (default 30m)")
 		memoryURL  = flag.String("memory-url", "http://localhost:8101", "jarvis-memory base URL (empty disables memory_search)")
 		noGuard    = flag.Bool("no-guard", false, "disable the safety guard (NOT recommended)")
+		guardCheck = flag.Bool("guard-check", false, "read '<block|allow> <command>' fixtures on stdin, check each against the Guard, print the mismatches and exit 1 when any fixture does not match")
 	)
 	flag.Parse()
 
-	goal, checks, err := goalFrom(*jobID, *promptFile, flag.Args())
-	if err != nil {
-		fatal(err)
-	}
-	if strings.TrimSpace(goal) == "" {
-		fatal(fmt.Errorf("empty goal"))
-	}
-
+	var err error
 	wd := *workdir
 	if wd == "" {
 		wd, err = os.Getwd()
@@ -61,6 +57,19 @@ func main() {
 	}
 	if err := os.MkdirAll(wd, 0o755); err != nil {
 		fatal(err)
+	}
+
+	if *guardCheck {
+		guard := superagent.NewTools(wd).Guard
+		os.Exit(runGuardCheck(guard, os.Stdin, os.Stdout))
+	}
+
+	goal, checks, err := goalFrom(*jobID, *promptFile, flag.Args())
+	if err != nil {
+		fatal(err)
+	}
+	if strings.TrimSpace(goal) == "" {
+		fatal(fmt.Errorf("empty goal"))
 	}
 
 	tools := superagent.NewTools(wd)
@@ -104,6 +113,47 @@ func main() {
 	if !res.OK && !res.Yielded {
 		os.Exit(1)
 	}
+}
+
+// runGuardCheck checks fixture lines without executing their commands.
+func runGuardCheck(g *superagent.Guard, in io.Reader, out io.Writer) int {
+	scanner := bufio.NewScanner(in)
+	fixtures, mismatches := 0, 0
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fixtures++
+		want, cmd, _ := strings.Cut(line, " ")
+		if want != "block" && want != "allow" {
+			fmt.Fprintf(out, "FAIL %s: bad fixture verb %s\n", cmd, want)
+			mismatches++
+			continue
+		}
+		reason, blocked := g.CheckCommand(cmd)
+		switch {
+		case want == "block" && blocked:
+			fmt.Fprintf(out, "ok BLOCK %s: %s\n", cmd, reason)
+		case want == "block":
+			fmt.Fprintf(out, "FAIL %s: expected BLOCK, was allowed\n", cmd)
+			mismatches++
+		case blocked:
+			fmt.Fprintf(out, "FAIL %s: expected ALLOW, blocked: %s\n", cmd, reason)
+			mismatches++
+		default:
+			fmt.Fprintf(out, "ok ALLOW %s\n", cmd)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		fmt.Fprintf(out, "FAIL guard check: %v\n", err)
+		mismatches++
+	}
+	fmt.Fprintf(out, "%d fixtures, %d mismatches\n", fixtures, mismatches)
+	if mismatches > 0 {
+		return 1
+	}
+	return 0
 }
 
 // goalFrom resolves the goal: --job wins, then --prompt-file, then the

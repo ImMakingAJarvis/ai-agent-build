@@ -31,6 +31,8 @@ to the work dir. Selected with `-driver superagent`.
 ## Interfaces
 
 - `superagent "goal" | --prompt-file F | --job <id>`; exit 0 iff done.
+- `superagent --guard-check -workdir DIR < fixtures` checks `block|allow <command>`
+  lines without executing them and exits nonzero on any mismatch.
 - Tools: shell, read, write, list, memory_search, web_fetch, rabbitmq,
   step_done, replan, finish.
 
@@ -38,6 +40,7 @@ to the work dir. Selected with `-driver superagent`.
 
 - `SUPERAGENT_MODEL` pins a different engine model (default: the brain).
 - Step/turn/replan/timeout bounds are flags (docs/superagent.md).
+- `-guard-check` always uses a fresh Guard; `-no-guard` is ignored in this mode.
 - Tool plugins are an internal extension API (`internal/superagent/toolplugin.go`):
   `ToolManifest` declares the tool and its settings; `ValidateToolManifest`
   checks the declaration and shared field rules.
@@ -68,6 +71,7 @@ to the work dir. Selected with `-driver superagent`.
 ## Verify live
 
     superagent "write the word ok to /tmp/sa-check.txt" && cat /tmp/sa-check.txt
+    scripts/superagent-guard-check
 
 ## Failure modes
 
