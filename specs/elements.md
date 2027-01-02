@@ -87,3 +87,30 @@ Run `go test ./cmd/elements/ -run TestRunner`,
   `Element video failed: <title>, stage <stage>: <error>`.
 - `hasPublished` recognizes only a `published.json` with `ready: true`;
   redoing the stage removes `published.json`.
+
+## Research stage
+
+- `runResearch` uses `State.Topics` when it is non-empty, otherwise
+  `defaultTopics(e.Slug)`, and saves the chosen topics back into the episode
+  state. It searches each topic with Brave (`count=8`), fetches the hits with
+  a per-run URL cache, and asks `Brain.AskJSON` for JSON claims.
+- `defaultTopics("hydrogen")` returns exactly the topics `Boyle's flammable
+  gas from metal and acid`, `Cavendish in 1766`, `Lavoisier naming it
+  water-former`, `the hydrogen spectrum and the atom`, and `hydrogen in
+  stars`. Other slugs use `history of <slug>`, `discovery of <slug>`, and
+  `<slug> in everyday life`.
+- A claim is accepted only with at least two sources on different hostnames
+  (a leading `www.` is ignored), source URLs among the fetched pages, and
+  quotes of at least 25 characters found in the corresponding page after
+  whitespace collapsing and case folding. Survivors are numbered `f1`, `f2`,
+  and so on in order.
+- Fewer than eight surviving claims returns `research: only N claim(s)
+  survived, need 8`. A successful run writes `facts.json` as `[]Fact` at the
+  episode root; `hasFacts` recognizes at least eight facts and `cleanFacts`
+  removes the file.
+- Brave and page-fetch requests use `httpClient()` (30 s timeout) and
+  `User-Agent: element-video-pipeline/1.0`. Brave sends
+  `Accept: application/json` and `X-Subscription-Token` from
+  `hermes.BraveAPIKey()`. Page responses are limited to 2 MB, script/style
+  blocks and tags are removed, whitespace is collapsed, and text is capped at
+  20,000 characters. A fetch failure drops only that source.
