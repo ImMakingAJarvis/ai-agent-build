@@ -49,3 +49,22 @@ Run `go test ./cmd/elements/ -run TestRunner` and `go build ./...`.
 - Invalid slugs and path parts are rejected.
 - A stage error is saved as `failed` and later stages are not run.
 - Concurrent runs are refused while another episode run holds the lock.
+
+## Publish stage
+
+- `runPublish` requires `<slug>.mp4` and `poster.jpg`; a missing input returns
+  `publish: <file> is missing — run the assemble stage`.
+- Duration is read with
+  `ffprobe -v error -show_entries format=duration -of csv=p=0 <slug>.mp4`.
+- `published.json` contains `slug`, `ready: true`, `url`, `duration_s`, and
+  `published_at`. The URL is `<ELEMENTS_PUBLIC_URL>/elements/<slug>`, with
+  `ELEMENTS_PUBLIC_URL` defaulting to `http://111.1.2.27:8080`.
+- Success sends `Episode ready: <title> — <url> (<duration> s, 8 scenes)`
+  through `jarvis-discord notify <message>` (the CLI's actual subcommand;
+  `ELEMENTS_DISCORD_BIN` overrides the binary, and the command has a 60 s
+  timeout with stdout and stderr passed through).
+- A Discord failure is logged as `Discord message could not be sent` and does
+  not fail publication. Failure notification sends
+  `Element video failed: <title>, stage <stage>: <error>`.
+- `hasPublished` recognizes only a `published.json` with `ready: true`;
+  redoing the stage removes `published.json`.
