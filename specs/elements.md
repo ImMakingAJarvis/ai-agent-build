@@ -51,9 +51,11 @@ service to restart.
 
 ## Verify live
 
-Run `go test ./cmd/elements/ -run TestRunner` and
-`go test ./cmd/elements/ -run TestCaps`, then `go build ./...`. The capability
-client tests use a fake broker and do not require RabbitMQ.
+Run `go test ./cmd/elements/ -run TestRunner`,
+`go test ./cmd/elements/ -run TestCaps`, and
+`go test ./cmd/elements/ -run TestAnimate`, then `go build ./...`. The
+capability client and animate stage tests use fakes and do not require
+RabbitMQ or a running video worker.
 
 ## Failure modes
 
@@ -84,3 +86,22 @@ client tests use a fake broker and do not require RabbitMQ.
   `Element video failed: <title>, stage <stage>: <error>`.
 - `hasPublished` recognizes only a `published.json` with `ready: true`;
   redoing the stage removes `published.json`.
+
+## Animate stage
+
+- `runAnimate` loads `storyboard.json` and submits one `video.animate` batch
+  containing only scenes whose `clips/<id>.mp4` is missing. Scene ids are
+  processed in sorted order; clip `i` (one-based) uses seed `1000 + 100*i`.
+  Each request clip contains the scene id, absolute `images/<id>.png` path,
+  and the scene's `motion_prompt`.
+- The capability wait is **100 minutes**. The stage keeps waiting for the
+  single Result; it does not resubmit the batch or stop the brain.
+- A missing pending scene image fails with
+  `animate: missing image <path> — run the images stage` before submission.
+- Produced MP4 artifacts are copied to `clips/<id>.mp4`; when the Result's
+  `seconds` data reports a clip, the stage logs
+  `animate: <id> finished (%.0fs)`. A non-OK Result fails the stage with its
+  Summary and Error. Clips already written remain on disk, so a redo resumes
+  by requesting only the still-missing clips.
+- `hasClips` is true only when every storyboard scene has a regular
+  `clips/<id>.mp4`; cleaning the stage removes `clips/`.
