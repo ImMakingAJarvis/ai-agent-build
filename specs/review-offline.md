@@ -10,6 +10,7 @@ units: []
 binaries: [cmd/review-offline]
 ports: ["— (CLI; Unix-socket client)"]
 docs: []
+assumes: [planner.default]
 depends_on:
   - to: review-broker
     why: "provides the fixed engine Unix socket"
