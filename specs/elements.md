@@ -42,7 +42,7 @@ service to restart.
 
 ## Verify live
 
-Run `go test ./cmd/elements/ -run TestRunner` and `go build ./...`.
+Run `go test ./cmd/elements/ -run 'TestRunner|TestAssemble|TestPublish'` and `go build ./...`.
 
 ## Failure modes
 
@@ -68,3 +68,24 @@ Run `go test ./cmd/elements/ -run TestRunner` and `go build ./...`.
   `Element video failed: <title>, stage <stage>: <error>`.
 - `hasPublished` recognizes only a `published.json` with `ready: true`;
   redoing the stage removes `published.json`.
+
+## Assemble stage
+
+- `runAssemble` loads `script.json`, probes each `clips/<id>.mp4` and
+  `audio/<id>.wav`, and gives each scene a target duration of narration plus
+  0.3 seconds. Clips are scaled and padded to 1280x720 at 24 fps; longer clips
+  are trimmed to the target.
+- A short clip is extended from its extracted last frame, never by looping the
+  original clip. The pad segment uses `zoompan` for a slow zoom and includes a
+  `tpad=stop_mode=clone` final-frame safeguard. The requested `colour=black`
+  pad spelling is retained in the command; ffmpeg builds that reject it are
+  retried with the equivalent `color=black` spelling only for that error.
+- `captions.srt` contains one cue per scene, with cumulative target durations
+  and the scene narration as its body. The final concat is burned with the
+  DejaVu Sans subtitle style and normalized with `loudnorm=I=-16:TP=-1.5:LRA=11`.
+  The output is H.264/AAC, 1280x720, 24 fps, with faststart enabled.
+- `poster.jpg` is taken at one second, or at zero when the finished video is
+  shorter than one second. ffprobe must report 1280x720 or assembly fails with
+  `assemble: output is %dx%d, want 1280x720`.
+- `hasVideo` requires `<slug>.mp4`, `captions.srt`, and `poster.jpg`; redoing
+  the stage removes those files and `build/`.
