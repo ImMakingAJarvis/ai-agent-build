@@ -208,3 +208,32 @@ client tests use a fake broker and do not require RabbitMQ.
   Search transport/HTTP/decode failures remain stage errors. `hasReferences`
   accepts any valid credits array, including empty; `cleanReferences` removes
   `credits.json` and `refs/`.
+
+## Images stage
+
+- `runImages` loads `storyboard.json`, `credits.json`, and `flags.json`. For
+  each real person named in a scene, an acceptable credit first stages
+  `refs/<file>` in `ART_REFS_DIR` (default `/var/lib/jarvis/art/refs`) as
+  `el-<slug>-sheet-<key>.jpg`. The sheet request uses the fixed style prompt,
+  `model=klein`, `size=16x9`, seed 700, and only that staged portrait name;
+  its PNG is saved as `images/sheet-<key>.png` and staged as
+  `el-<slug>-sheet-<key>.png`. A person without an acceptable credit gets no
+  sheet, and the scene runs without a reference.
+- Missing scene images are built as a batch of `image.generate` requests with
+  `StylePrompt(scene.image_prompt)`, `model=klein`, `size=16x9`, and only the
+  staged character-sheet PNG names in `refs`; a portrait photo is never a
+  scene reference. Generation waits up to 24 hours for a GPU window. The first
+  attempt for one-based scene index `i` uses seed `1000+i`; retries use
+  `1000+100*i+attempt` for attempts 1 and 2. A non-OK Result fails the stage
+  with its Summary and Error, and each produced PNG is copied to
+  `images/<id>.png`.
+- Each image is described through `image.describe` using its absolute path and
+  a five-minute wait. The caption is read from `images[0].caption` in the
+  returned `index.json` artifact, then one `AskJSON` call checks four things:
+  whether every figure's skin is lavender, whether every face has only dot
+  eyes and a small smile, whether any text/letter/number is present, and which
+  listed scene objects are missing. A failed check regenerates only that scene
+  with the next seed and re-checks; after two failed retries the image stays
+  and `flags.json` records the `CheckImageReport` error without duplicates.
+- `hasImages` requires every storyboard scene to have `images/<id>.png`;
+  `cleanImages` removes `images/`.
