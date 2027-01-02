@@ -25,15 +25,24 @@ than a long-running service.
 - `Episode.Run` and `Episode.RunAsync` execute the registered stages.
 - `Episode.Redo` resets a stage and its successors.
 - Stages register through `registerStage`; `notifyFailure` receives failures.
+- `NewCaps` opens a broker connection with bounded retry.
+- `Caps.Call` publishes an envelope-v2 request to `cap.<capability>.default`
+  and waits on its per-call `flow.elements-...` reply queue.
+- A matching `queue.Result` is acked and returned; non-OK statuses are
+  returned to the caller for stage-level handling.
 
 ## Configuration
 
 - `ELEMENTS_DIR` overrides the episode root; otherwise `$HOME/.local/share/jarvis/elements` is used.
+- `RABBIT_URL` and `BROKER_URL` are accepted as broker URL aliases. With
+  neither set, the queue package uses `RABBITMQ_URL` or its shared settings.
 
 ## Data
 
 Each episode has a `state.json` file and stage output files below its directory.
 The atomic save uses `state.json.tmp` followed by a rename.
+Each capability call creates a temporary flow queue for its Result; the
+queue is deleted after a matching Result is acked.
 
 ## Deploy
 
@@ -42,13 +51,20 @@ service to restart.
 
 ## Verify live
 
-Run `go test ./cmd/elements/ -run TestRunner` and `go build ./...`.
+Run `go test ./cmd/elements/ -run TestRunner` and
+`go test ./cmd/elements/ -run TestCaps`, then `go build ./...`. The capability
+client tests use a fake broker and do not require RabbitMQ.
 
 ## Failure modes
 
 - Invalid slugs and path parts are rejected.
 - A stage error is saved as `failed` and later stages are not run.
 - Concurrent runs are refused while another episode run holds the lock.
+- Broker connection attempts back off until the supplied context is done.
+- A wait deadline returns an error containing `timed out`; a foreign reply is
+  requeued rather than acked.
+- A worker Result with a non-OK status is returned without a Go error so the
+  caller can treat it as a stage failure.
 
 ## Publish stage
 
