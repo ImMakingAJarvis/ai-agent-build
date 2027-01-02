@@ -153,6 +153,10 @@ carries it.
 - Review records + revival log: `~/.local/share/jarvis/review/`
   (`pr-<n>.json`); a revival line in the log is a bug, not noise to
   delete.
+- Offline reviewer outbox writes replace proposed files and `verdict.json`
+  through a temporary file in the outbox root and rename. Scratch files stay
+  outside `files/`, so readers see complete old or new contents, never a
+  partial JSON verdict or temporary proposal.
 - Worktrees: `/var/lib/jarvis/review-worktrees` (host dir, safe to clean
   between reviews) plus git worktree metadata under the store mirror
   (`/var/lib/jarvis/repos/ai-agent-build.git/worktrees`). Deliberately

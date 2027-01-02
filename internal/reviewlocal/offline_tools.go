@@ -287,6 +287,47 @@ func (o Offline) countOutboxFiles() (int, error) {
 	return count, err
 }
 
+// writeOfflineAtomic replaces path through a temporary file in scratchDir.
+// The scratch directory is outside the outbox files tree, so a concurrent
+// outbox read cannot mistake a partial temporary file for a proposed file.
+// The destination is unchanged until the complete temporary file is renamed.
+func writeOfflineAtomic(scratchDir, path string, data []byte) error {
+	if err := os.MkdirAll(scratchDir, 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(scratchDir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // no-op after a successful rename
+
+	n, err := tmp.Write(data)
+	if err != nil {
+		tmp.Close()
+		return err
+	}
+	if n != len(data) {
+		tmp.Close()
+		return fmt.Errorf("reviewlocal: short write to %s", path)
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
+}
+
 func (o Offline) offlineWrite(a map[string]string) (string, error) {
 	path, ok := a["path"]
 	if !ok {
@@ -310,10 +351,7 @@ func (o Offline) offlineWrite(a map[string]string) (string, error) {
 	if count >= offlineMaxFiles {
 		return "reviewlocal: outbox already has 20 files", nil
 	}
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+	if err := writeOfflineAtomic(o.Outbox, full, []byte(content)); err != nil {
 		return "", err
 	}
 	return "wrote " + path, nil
@@ -388,10 +426,7 @@ func (o Offline) offlineWriteVerdict(a map[string]string) (string, error) {
 		return "", err
 	}
 	data = append(data, '\n')
-	if err := os.MkdirAll(o.Outbox, 0o755); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(filepath.Join(o.Outbox, "verdict.json"), data, 0o644); err != nil {
+	if err := writeOfflineAtomic(o.Outbox, filepath.Join(o.Outbox, "verdict.json"), data); err != nil {
 		return "", err
 	}
 	return "verdict saved", nil
