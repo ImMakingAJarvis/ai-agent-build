@@ -47,21 +47,105 @@ const treesRoot = "/var/lib/jarvis/trees"
 
 var (
 	storeWrite     = regexp.MustCompile(`(>|tee\s|rm\s|mv\s|cp\s|sed\s+-i|truncate\s|chmod\s)`)
-	treePath       = regexp.MustCompile(regexp.QuoteMeta(treesRoot) + `/[^\s;|&]*`)
 	harmlessOutput = regexp.MustCompile(`[0-9&]?>{1,2}\s*(&[0-9-]|/dev/null\b)`)
 )
 
 // storeScan returns cmd without the parts that look like a job-store write but
 // are not one: paths inside a worktree, and redirects such as 2>&1 or
-// >/dev/null. A worktree path that climbs out with ".." is kept.
+// >/dev/null. The worktree decision uses the resolved path: a lexical path
+// that stays under treesRoot can still escape through a symlink or "..".
 func storeScan(cmd string) string {
+	return storeScanRoot(cmd, treesRoot)
+}
+
+// storeScanRoot is storeScan with an explicit root, so the canonicalization
+// cases can be tested without touching the live trees directory.
+func storeScanRoot(cmd, root string) string {
+	treePath := regexp.MustCompile(regexp.QuoteMeta(root) + `/[^\s;|&]*`)
+	root = canonicalRoot(root)
 	cmd = treePath.ReplaceAllStringFunc(cmd, func(p string) string {
-		if strings.HasPrefix(filepath.Clean(p), treesRoot+"/") {
+		path := strings.Trim(p, `"'`)
+		if resolved, ok := resolveSymlinks(path); ok && pathWithin(resolved, root) {
 			return "tree"
 		}
 		return p
 	})
 	return harmlessOutput.ReplaceAllString(cmd, " ")
+}
+
+// commandStorePath checks literal path fields as well as the raw strings in
+// storeScan. In particular, a relative ".." path or a symlink outside the
+// trees root can otherwise reach the job store without naming it. This is
+// deliberately a bounded scanner, not a shell parser: quoted paths with
+// whitespace and command substitution remain outside its coverage.
+func commandStorePath(cmd, workDir, dir string) bool {
+	workDir = canonicalRoot(workDir)
+	dir = canonicalRoot(dir)
+	jarvisRoot := canonicalRoot("/var/lib/jarvis")
+	treeRoot := canonicalRoot(treesRoot)
+	fields := strings.Fields(cmd)
+	for i, field := range fields {
+		p := shellPath(field)
+		if p == "" {
+			continue
+		}
+		pathLike := strings.ContainsAny(p, "/.")
+		if isRedirect(field) && p != "" {
+			pathLike = true
+		}
+		if i > 0 && (isRedirect(fields[i-1]) || fields[i-1] == "tee") {
+			pathLike = true
+		}
+		if !pathLike {
+			continue
+		}
+		abs := p
+		if !filepath.IsAbs(abs) {
+			abs = workDir + string(filepath.Separator) + p
+		}
+		resolved, ok := resolveSymlinks(abs)
+		if !ok {
+			continue
+		}
+		// Keep the same own-worktree exception as storeScan, even when the
+		// configured store is the parent of treesRoot.
+		if pathWithin(resolved, treeRoot) {
+			continue
+		}
+		if pathWithin(resolved, dir) {
+			return true
+		}
+		if pathWithin(resolved, jarvisRoot) {
+			return true
+		}
+	}
+	return false
+}
+
+// shellPath removes the small amount of shell punctuation that can be
+// attached to a literal path in a command field.
+func shellPath(field string) string {
+	if i := strings.Index(field, ">"); i > 0 && strings.Trim(field[:i], "0123456789") == "" {
+		field = field[i:]
+	}
+	field = strings.TrimLeft(field, ">&")
+	return strings.Trim(field, "\"'`,;()[]{}<>&")
+}
+
+// isRedirect recognizes >, >> and their numbered forms, but not 2>&1 or
+// >&2, which are output duplication rather than a file write.
+func isRedirect(field string) bool {
+	field = strings.TrimLeft(field, "0123456789")
+	field = strings.TrimPrefix(field, "&")
+	if !strings.HasPrefix(field, ">") {
+		return false
+	}
+	rest := strings.TrimLeft(field, ">")
+	if strings.HasPrefix(rest, "&") && len(rest) > 1 &&
+		(rest[1] == '-' || (rest[1] >= '0' && rest[1] <= '9')) {
+		return false
+	}
+	return true
 }
 
 // CheckCommand vets a shell command. It returns the block reason and true
@@ -85,9 +169,9 @@ func (g *Guard) CheckCommand(cmd string) (string, bool) {
 		dir = filepath.Join(home, ".local", "share", "jarvis")
 	}
 	sc := storeScan(c)
-	if (strings.Contains(sc, dir) || strings.Contains(sc, "/var/lib/jarvis") ||
-		strings.Contains(sc, "$JARVIS_DATA_DIR") || strings.Contains(sc, "${JARVIS_DATA_DIR}")) &&
-		storeWrite.MatchString(sc) {
+	rawStorePath := strings.Contains(sc, dir) || strings.Contains(sc, "/var/lib/jarvis") ||
+		strings.Contains(sc, "$JARVIS_DATA_DIR") || strings.Contains(sc, "${JARVIS_DATA_DIR}")
+	if storeWrite.MatchString(sc) && (rawStorePath || commandStorePath(c, g.WorkDir, dir)) {
 		return "writing into the job store is not allowed from a round", true
 	}
 	// Recursive rm of an absolute path outside the work dir: the classic
@@ -151,26 +235,94 @@ func pushToDefaultBranch(cmd string) bool {
 }
 
 // CheckPath confines a file-tool path to the work dir (plus ExtraDirs).
-// It returns the cleaned absolute path and a block reason when the path
-// escapes the roots.
+// It returns the cleaned, symlink-resolved absolute path and a block reason
+// when the path escapes the roots. Resolution happens before Clean so a
+// symlink followed by ".." is handled in the kernel's order.
 func (g *Guard) CheckPath(p string) (string, string, bool) {
 	if g.Disabled {
 		return filepath.Clean(p), "", false
 	}
 	// Relative paths are relative to the work dir, not the process CWD.
+	// Do not use filepath.Join here: it cleans ".." before symlinks are
+	// resolved and can hide an escape.
 	var abs string
 	if filepath.IsAbs(p) {
 		abs = p
 	} else {
-		abs = filepath.Join(g.WorkDir, p)
+		workDir := g.WorkDir
+		if !filepath.IsAbs(workDir) {
+			wd, err := filepath.Abs(workDir)
+			if err != nil {
+				return "", "path escapes the work dir", true
+			}
+			workDir = wd
+		}
+		abs = workDir + string(filepath.Separator) + p
 	}
-	abs = filepath.Clean(abs)
+	resolved, ok := resolveSymlinks(abs)
+	if !ok {
+		return "", "path cannot be resolved", true
+	}
+	abs = resolved
 	roots := append([]string{g.WorkDir}, g.ExtraDirs...)
 	for _, r := range roots {
-		r = filepath.Clean(r)
-		if abs == r || strings.HasPrefix(abs, r+string(filepath.Separator)) {
+		r = canonicalRoot(r)
+		if pathWithin(abs, r) {
 			return abs, "", false
 		}
 	}
 	return "", "path escapes the work dir", true
+}
+
+// canonicalRoot resolves a root without first cleaning away meaningful
+// ".." components. Relative roots are made absolute because they are trusted
+// configuration, not paths supplied by the model.
+func canonicalRoot(root string) string {
+	if !filepath.IsAbs(root) {
+		if abs, err := filepath.Abs(root); err == nil {
+			root = abs
+		}
+	}
+	if resolved, ok := resolveSymlinks(root); ok {
+		return resolved
+	}
+	return filepath.Clean(root)
+}
+
+// pathWithin reports whether path is root or one of its descendants. Both
+// paths must already be canonical; filepath.Rel also handles root="/".
+func pathWithin(path, root string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// resolveSymlinks reports p with its symlinks resolved. EvalSymlinks needs
+// the whole path to exist, but a file tool may point at a file that does not
+// exist yet. On a missing path, resolve the deepest existing ancestor using
+// the original (not cleaned) path and re-attach the missing tail. Keeping the
+// original prefix is important when a symlink is followed by "..".
+func resolveSymlinks(p string) (string, bool) {
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return resolved, true
+	}
+	for i := len(p) - 1; i >= 0; i-- {
+		if p[i] != os.PathSeparator {
+			continue
+		}
+		prefix := p[:i]
+		if prefix == "" {
+			prefix = string(os.PathSeparator)
+		}
+		if resolved, err := filepath.EvalSymlinks(prefix); err == nil {
+			tail := p[i+1:]
+			if tail == "" {
+				return resolved, true
+			}
+			return filepath.Join(resolved, tail), true
+		}
+	}
+	return "", false
 }

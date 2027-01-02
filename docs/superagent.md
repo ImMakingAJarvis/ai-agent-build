@@ -76,7 +76,15 @@ another way" — never to "did something destructive".
   under the work dir stay allowed.
 - **No pushing to main/master** from the agent's shell (repo rule).
 - **Path confinement**: file-tool paths resolve against the work dir and
-  must stay inside it (plus any `ExtraDirs`); `..` escapes are blocked.
+  must stay inside it (plus any `ExtraDirs`). Symlinks are resolved before
+  the `..` and prefix checks, including for a new file whose parent does not
+  exist yet; escapes are blocked.
+- **Job-store writes**: literal absolute and relative path fields are
+  canonicalized before the write check. The own-worktree exception applies
+  only when the resolved path remains under `/var/lib/jarvis/trees`; a
+  symlink or `..` escape is not hidden by that exception. This is a bounded
+  literal-field scanner, not a full shell parser (command substitution and
+  quoted paths containing whitespace are outside its coverage).
 - `--no-guard` disables all of it (not recommended; the queue driver
   never passes it).
 
@@ -136,7 +144,7 @@ go test ./internal/superagent/ ./internal/agentjob/ ./cmd/jarvis-jobs/
   missing block, bad JSON, missing tool), arg helpers.
 - `guard_test.go`: every blocked pattern, the allowed cases (relative
   rm, in-dir rm, feature-branch pushes), path confinement incl. `..`
-  escapes and extra dirs.
+  escapes, symlink resolution, extra dirs, and canonical job-store writes.
 - `tools_test.go`: shell (exit codes, work dir, timeout, BLOCKED),
   write/read/list windows, escape attempts, memory_search (live
   httptest server + unreachable degradation), web_fetch, truncation.

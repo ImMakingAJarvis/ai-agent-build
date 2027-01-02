@@ -66,3 +66,7 @@ to the work dir. Selected with `-driver superagent`.
 - `rabbitmq yield` refuses to park the job when either mandatory continuation
   section is empty (invariant 8); the job stays `running` so the round can
   retry with `in-flight` and `next-steps`.
+- File-tool paths are confined after symlink resolution, including paths with
+  `..` and new files with missing parents. The job-store write guard covers
+  literal path fields; it does not parse shell command substitution or quoted
+  paths containing whitespace.
