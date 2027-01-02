@@ -56,6 +56,20 @@ answer
     assert [e["role"] for e in entries] == ["user", "assistant"]
 
 
+def test_interleaved_reply_stays_with_nathan() -> None:
+    text = """[2026-12-31 00:00:00] Nathan: private question
+
+[2026-12-31 00:00:02] user:alice: hi
+
+[2026-12-31 00:00:05] Jarvis:
+private answer
+
+[2026-12-31 00:00:06] Jarvis[user:alice]:
+hello
+"""
+    assert [e["owner"] for e in ms.chat_entries(text)] == ["nathan", "alice", "nathan", "alice"]
+
+
 def test_index_chat_writes_stable_owner_scoped_docs() -> None:
     with tempfile.TemporaryDirectory() as d:
         with open(os.path.join(d, "discord-2026-12-31.md"), "w", encoding="utf-8") as f:
@@ -101,6 +115,7 @@ def test_repo_docs_do_not_duplicate_discord_logs() -> None:
 
 test_chat_entries_keep_roles_and_owners()
 test_tagged_member_entries_are_indexed()
+test_interleaved_reply_stays_with_nathan()
 test_index_chat_writes_stable_owner_scoped_docs()
 test_repo_docs_do_not_duplicate_discord_logs()
 print("memory chat index tests passed")

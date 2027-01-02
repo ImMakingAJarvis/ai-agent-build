@@ -36,6 +36,16 @@ func (s *Server) handleErrorsPage(w http.ResponseWriter, r *http.Request) {
 	} else if page.Open, page.Resolved, err = errq.List(st, resolvedShown); err != nil {
 		page.Err = "error queue: " + err.Error()
 	}
+	// Normalise only the display copy: the fix job and its stored summary keep
+	// the original diagnostic text.
+	for i := range page.Open {
+		page.Open[i].FixTitle = errorTextForDisplay(page.Open[i].FixTitle)
+		page.Open[i].FixSummary = errorTextForDisplay(page.Open[i].FixSummary)
+	}
+	for i := range page.Resolved {
+		page.Resolved[i].FixTitle = errorTextForDisplay(page.Resolved[i].FixTitle)
+		page.Resolved[i].FixSummary = errorTextForDisplay(page.Resolved[i].FixSummary)
+	}
 	// Classify quota failures across both tables; the newest match's
 	// "regain access on" date (if any) goes in the banner.
 	var newest = ""

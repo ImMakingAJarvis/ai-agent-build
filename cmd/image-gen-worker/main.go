@@ -23,6 +23,9 @@
 //
 //	prompt  string  required — the image to generate
 //	size    string  optional — "1024x576" (pixels) or "16x9" (aspect)
+//	model   string  optional — "zimage" or "klein"; omitted keeps the
+//	          existing routing (Z-Image without refs, Klein with refs)
+//	seed    integer optional — an explicit generation seed
 //	refs    []string optional — staged reference names (the requester
 //	          staged the files in the art service's refs directory); routes
 //	          the generation to the reference-capable model
@@ -54,6 +57,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -120,7 +124,41 @@ func (h handler) Handle(ctx context.Context, req queue.Message) (queue.Result, e
 	}
 	size, _ := req.Input["size"].(string)
 	refs := refsFromInput(req.Input["refs"])
-	log.Printf("image-gen-worker: %s: generating (%q, size %q, %d refs)", req.CorrelationID, prompt, size, len(refs))
+	modelName, _ := req.Input["model"].(string)
+	if modelName != "" && modelName != art.ModelZImage && modelName != art.ModelKlein {
+		return queue.Result{}, fmt.Errorf("image.generate: unknown model %q (want zimage or klein)", modelName)
+	}
+	// With no explicit model, references keep their existing Klein routing;
+	// without references the art service's Z-Image default remains unchanged.
+	if modelName == "" && len(refs) > 0 {
+		modelName = art.ModelKlein
+	}
+
+	var seed int64
+	var hasSeed bool
+	if v, ok := req.Input["seed"]; ok {
+		switch s := v.(type) {
+		case float64:
+			if s != math.Trunc(s) || s < -9223372036854775808.0 || s >= 9223372036854775808.0 {
+				return queue.Result{}, fmt.Errorf("image.generate: seed %v is not an integer", v)
+			}
+			seed, hasSeed = int64(s), true
+		case int64:
+			seed, hasSeed = s, true
+		case int:
+			seed, hasSeed = int64(s), true
+		case string:
+			n, err := strconv.ParseInt(s, 10, 64)
+			if err != nil {
+				return queue.Result{}, fmt.Errorf("image.generate: seed %v is not an integer", v)
+			}
+			seed, hasSeed = n, true
+		default:
+			return queue.Result{}, fmt.Errorf("image.generate: seed %v is not an integer", v)
+		}
+	}
+
+	log.Printf("image-gen-worker: %s: generating (%q, size %q, model %q, seed %d (set %t), %d refs)", req.CorrelationID, prompt, size, modelName, seed, hasSeed, len(refs))
 
 	if err := h.ensureArt(ctx); err != nil {
 		return queue.Result{}, err
@@ -128,11 +166,7 @@ func (h handler) Handle(ctx context.Context, req queue.Message) (queue.Result, e
 
 	var img *art.Image
 	var err error
-	if len(refs) > 0 {
-		img, err = h.art.GenerateRef(ctx, prompt, size, refs)
-	} else {
-		img, err = h.art.Generate(ctx, prompt, size)
-	}
+	img, err = h.art.GenerateWith(ctx, prompt, size, art.Options{Model: modelName, Seed: seed, HasSeed: hasSeed}, refs)
 	if err != nil {
 		return queue.Result{}, err
 	}

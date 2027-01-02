@@ -1,6 +1,7 @@
 package superagent
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -79,6 +80,139 @@ func TestCheckPath(t *testing.T) {
 	g2 := &Guard{WorkDir: "/work", ExtraDirs: []string{"/scratch"}}
 	if _, _, b := g2.CheckPath("/scratch/data.txt"); b {
 		t.Fatal("extra dir should be allowed")
+	}
+}
+
+func TestCheckPathSymlinkAndDotDot(t *testing.T) {
+	work := t.TempDir()
+	outside := t.TempDir()
+	target := filepath.Join(outside, "inner")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(work, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	g := guardFor(work)
+
+	// The lexical clean of link/../secret.txt would stay in work, but the
+	// resolved path is outside it.
+	if _, _, blocked := g.CheckPath(link + "/../secret.txt"); !blocked {
+		t.Fatal("want symlink plus .. escape blocked")
+	}
+	if _, _, blocked := g.CheckPath(link); !blocked {
+		t.Fatal("want symlink itself blocked")
+	}
+
+	// Ordinary new files and lexical .. paths that remain in the work dir
+	// must continue to work.
+	if abs, _, blocked := g.CheckPath(filepath.Join(work, "new.txt")); blocked || abs != filepath.Join(work, "new.txt") {
+		t.Fatalf("new file in work dir: got %q blocked=%v", abs, blocked)
+	}
+	if abs, _, blocked := g.CheckPath(work + "/sub/../new.txt"); blocked || abs != filepath.Join(work, "new.txt") {
+		t.Fatalf("in-tree .. path: got %q blocked=%v", abs, blocked)
+	}
+
+	inside := filepath.Join(work, "inside")
+	if err := os.Mkdir(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	insideLink := filepath.Join(work, "inside-link")
+	if err := os.Symlink(inside, insideLink); err != nil {
+		t.Fatal(err)
+	}
+	if abs, _, blocked := g.CheckPath(insideLink + "/../ok.txt"); blocked || abs != filepath.Join(work, "ok.txt") {
+		t.Fatalf("in-tree symlink plus .. path: got %q blocked=%v", abs, blocked)
+	}
+}
+
+func TestStoreScanRootCanonicalization(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "repo", "j1")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	target := filepath.Join(outside, "inner")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(work, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	legitimate := "echo ok > " + work + "/sub/../out.txt"
+	if got := storeScanRoot(legitimate, root); strings.Contains(got, root) {
+		t.Fatalf("in-tree path was not exempted: %q", got)
+	}
+	for _, command := range []string{
+		"echo x > " + link + "/state.json",
+		"echo x > " + link + "/../jobs/j1/state.json",
+	} {
+		if got := storeScanRoot(command, root); !strings.Contains(got, link) {
+			t.Fatalf("escaping path was hidden by the worktree exception: %q", got)
+		}
+	}
+}
+
+func TestCheckCommandCanonicalizesLiteralPaths(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	store := filepath.Join(root, "store")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(store, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JARVIS_DATA_DIR", store)
+	g := guardFor(work)
+
+	link := filepath.Join(work, "link")
+	if err := os.Symlink(store, link); err != nil {
+		t.Fatal(err)
+	}
+	plainLink := filepath.Join(work, "plain")
+	if err := os.Symlink(store, plainLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(store, filepath.Join(work, "2")); err != nil {
+		t.Fatal(err)
+	}
+	blocked := []string{
+		"echo x > " + link + "/state.json",
+		"echo x > link/state.json",
+		"echo x > plain",
+		"echo x > 2",
+		"echo x > ../store/jobs/j1/state.json",
+	}
+	for _, command := range blocked {
+		if reason, blocked := g.CheckCommand(command); !blocked || !strings.Contains(reason, "job store") {
+			t.Errorf("command %q: got reason %q, blocked=%v", command, reason, blocked)
+		}
+	}
+
+	allowed := []string{
+		"echo ok > new.txt",
+		"echo ok > sub/../out.txt",
+		"echo ok > ../other/out.txt",
+		"cat ../store/jobs/j1/state.json",
+	}
+	for _, command := range allowed {
+		if reason, blocked := g.CheckCommand(command); blocked {
+			t.Errorf("want allowed %q, got blocked: %s", command, reason)
+		}
+	}
+}
+
+func TestCheckCommandOwnWorktreeWithParentStore(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", "/var/lib/jarvis")
+	g := guardFor("/var/lib/jarvis/trees/repo/j1")
+	command := "echo ok > /var/lib/jarvis/trees/repo/j1/guard-regression-out.txt"
+	if reason, blocked := g.CheckCommand(command); blocked {
+		t.Fatalf("own worktree write must stay allowed, got: %s", reason)
 	}
 }
 

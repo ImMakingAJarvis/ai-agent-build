@@ -718,6 +718,8 @@ func (wc *windowController) tick(ctx context.Context) {
 		RunningLocal: running,
 		ReadyLocal:   ready,
 		BrainBackAt:  brainBackAt,
+		BrainUp:      open && wc.brainUp(ctx),
+		SwapBusy:     wc.SwapStatus().Busy,
 	})
 	// A drained close with the unacked counts unknown is a guess: the
 	// ready count says zero but a delivery may still be in flight.

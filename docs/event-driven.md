@@ -455,10 +455,13 @@ a done-marker file in the request's `out_dir`:
     <out_dir>/.done-<correlation_id>
 
 - Before doing the work, a handler checks whether
-  `<out_dir>/.done-<corr>` already exists; if it does, the work counts as
-  already done (a re-delivery) and the handler skips re-doing it.
+  `<out_dir>/.done-<corr>` already exists; if it holds a completed Result,
+  the work counts as already done (a re-delivery) and the handler skips
+  re-doing it. Timeout markers are ignored.
 - After finishing (success **or** a terminal error), the handler writes the
-  marker, so any later redelivery is a no-op.
+  marker, so any later redelivery is a no-op. A `timeout` is not cached as
+  done: an expired request can be retried with the same `correlation_id`, and
+  an old timeout marker is ignored rather than replayed.
 
 `queue.DoneMarker(outDir, corr)` returns that path so every handler computes
 it identically. The capworker SDK (`internal/capworker`, the seed of the
@@ -476,8 +479,11 @@ the ack** — the ack lands only after the broker has confirmed the result
 (invariant 3: nothing is lost). A redelivery of an already-done
 `correlation_id` (the done-marker exists) skips the work and republishes
 the stored result; a request whose deadline passed before pickup is
-answered with a `timeout` Result. A dropped connection is re-established
-with 1 s → 30 s backoff, so a broker restart mid-message costs at most
+answered with a `timeout` Result without writing a done marker. A timeout
+marker left by an older worker is ignored on the next request, so reusing a
+correlation id does not make that old timeout permanent. A dropped
+connection is re-established with 1 s → 30 s backoff, so a broker restart
+mid-message costs at most
 one redelivery. `cmd/cap-echo` is the test worker on top of the SDK: the
 `cap.echo` capability sleeps `ECHO_DELAY` (30 s on the box) and writes a
 small artifact file to the request's `out_dir` — the stand-in for a slow

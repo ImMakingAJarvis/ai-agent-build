@@ -510,7 +510,7 @@ def index_kanban(store: MemoryStore, embedder: Embedder) -> int:
 
 
 _CHAT_ENTRY = re.compile(
-    r"(?m)^\[[^\]]+\]\s+"
+    r"(?m)^\[(?P<ts>[^\]]+)\]\s+"
     r"(?P<speaker>\[?user:[^\]\s:]+\]?|Nathan|Jarvis(?:\[user:[^\]\s:]+\])?"
     r"|Audit(?:\s*\([^)]*\)|\(user:[^\]\s:]+\))?):"
     r"[ \t]*(?P<first>.*)$"
@@ -522,10 +522,15 @@ def chat_entries(text: str) -> list[dict]:
 
     Audit entries are deliberately excluded: commands and worker notices are
     not conversation history. Entry numbers are stable for append-only logs.
+
+    An untagged "Jarvis:" belongs to the default owner, except in the old
+    format, which wrote a question and its reply together under one timestamp:
+    there it belongs to the user above it. Inheriting across timestamps would
+    file Nathan's reply under a member who wrote in between.
     """
     matches = list(_CHAT_ENTRY.finditer(text))
     entries = []
-    owner = "nathan"
+    owner, asked_at = "nathan", None
     for i, match in enumerate(matches):
         end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
         speaker = match.group("speaker")
@@ -536,8 +541,11 @@ def chat_entries(text: str) -> list[dict]:
             role = "assistant"
             if "user:" in speaker:
                 owner = speaker.split("user:", 1)[1].rstrip("]")
+            elif match.group("ts") != asked_at:
+                owner = "nathan"
         else:
             role = "user"
+            asked_at = match.group("ts")
             if speaker == "Nathan":
                 owner = "nathan"
             else:

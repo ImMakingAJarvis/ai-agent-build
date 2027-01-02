@@ -1,46 +1,81 @@
 package main
 
 import (
-	"fmt"
-	"reflect"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
-func TestHistoryMessageLimit(t *testing.T) {
-	t.Setenv("JARVIS_CHAT_HISTORY_MESSAGES", "4")
-	hs := newHistoryStore()
-	for i := 0; i < 4; i++ {
-		hs.Append(users.DefaultOwner, fmt.Sprintf("user %d", i), fmt.Sprintf("answer %d", i))
-	}
+func TestParseConversationLog(t *testing.T) {
+	logText := `[2026-12-30 10:00:00] Nathan: first line
+second line
 
-	got := hs.Recent(users.DefaultOwner)
-	want := []string{"user 2", "answer 2", "user 3", "answer 3"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("history = %v, want the last four messages %v", got, want)
+[2026-12-30 10:00:00] Audit: !pause
+
+[2026-12-30 10:00:01] Jarvis:
+answer
+
+[2026-12-30 10:00:02] user:alice: hello
+
+[2026-12-30 10:00:02] Audit(user:alice): !restart
+
+[2026-12-30 10:00:03] Jarvis[user:alice]:
+hi alice
+`
+	entries := parseConversationLog(strings.NewReader(logText))
+	if len(entries) != 4 {
+		t.Fatalf("parsed %d entries, want 4: %+v", len(entries), entries)
+	}
+	if entries[0].Owner != users.DefaultOwner || entries[0].Role != "user" || entries[0].Content != "first line\nsecond line" {
+		t.Errorf("first entry = %+v", entries[0])
+	}
+	if entries[1].Owner != users.DefaultOwner || entries[1].Role != "assistant" || entries[1].Content != "answer" {
+		t.Errorf("second entry = %+v", entries[1])
+	}
+	if entries[2].Owner != "alice" || entries[2].Role != "user" || entries[2].Content != "hello" {
+		t.Errorf("third entry = %+v", entries[2])
+	}
+	if entries[3].Owner != "alice" || entries[3].Role != "assistant" || entries[3].Content != "hi alice" {
+		t.Errorf("fourth entry = %+v", entries[3])
 	}
 }
 
-func TestHistoryMessageLimitKeepsCompletePairs(t *testing.T) {
-	t.Setenv("JARVIS_CHAT_HISTORY_MESSAGES", "3")
-	hs := newHistoryStore()
-	for i := 0; i < 3; i++ {
-		hs.Append(users.DefaultOwner, fmt.Sprintf("user %d", i), fmt.Sprintf("answer %d", i))
-	}
+func TestHistoryLoadReplaysRecentTokenWindow(t *testing.T) {
+	dir := t.TempDir()
+	logText := `[2026-12-30 10:00:00] Nathan: old question
 
-	got := hs.Recent(users.DefaultOwner)
-	if len(got) != 2 {
-		t.Fatalf("history has %d messages, want one complete pair within the limit of three", len(got))
+[2026-12-30 10:00:01] Jarvis:
+old answer
+
+[2026-12-30 10:00:02] Nathan: newest question
+
+[2026-12-30 10:00:03] Jarvis:
+newest answer
+`
+	if err := os.WriteFile(filepath.Join(dir, "discord-2026-12-30.md"), []byte(logText), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if got[0] != "user 2" || got[1] != "answer 2" {
-		t.Fatalf("history = %v, want the newest complete exchange", got)
+	t.Setenv("JARVIS_CHAT_HISTORY_TOKENS", "10")
+	hs := newHistoryStore()
+	hs.countTokens = func(content string) (int, error) { return len(content), nil }
+	if err := hs.Load(dir); err != nil {
+		t.Fatal(err)
+	}
+	history := hs.Recent(users.DefaultOwner)
+	if len(history) != 2 || history[0].Content != "newest question" || history[1].Content != "newest answer" {
+		t.Fatalf("replayed history = %+v, want the newest complete exchange", history)
 	}
 }
 
-func TestHistoryMessageLimitInvalidValueUsesDefault(t *testing.T) {
-	t.Setenv("JARVIS_CHAT_HISTORY_MESSAGES", "1")
-	if got := historyMessageLimit(); got != maxHistoryMessages {
-		t.Fatalf("limit = %d, want default %d", got, maxHistoryMessages)
+func TestHistoryLoadEmptyDirectory(t *testing.T) {
+	hs := newHistoryStore()
+	if err := hs.Load(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if got := hs.Recent(users.DefaultOwner); len(got) != 0 {
+		t.Errorf("history = %+v, want empty", got)
 	}
 }

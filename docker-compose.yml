@@ -529,8 +529,6 @@ services:
       JARVIS_REDIS: redis://redis:6379
       # Vector DB over work logs / job history / queue (RAG + search action).
       MEMORY_URL: http://memory:8101
-      # Include the last 20 conversation messages in each brain context.
-      JARVIS_CHAT_HISTORY_MESSAGES: "20"
       # Photo generation for the !photo Discord command.
       ART_URL: http://art:8120
       ART_GALLERY_URL: http://111.1.2.27:8120

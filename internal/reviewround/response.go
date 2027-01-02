@@ -29,14 +29,11 @@ type Response struct {
 
 // WriteResponse writes r to response.json in dir, indented by two spaces.
 func WriteResponse(dir string, r Response) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "response.json"), append(data, '\n'), 0o644)
+	return writeFile(dir, "response.json", append(data, '\n'))
 }
 
 // ReadResponse reads response.json from dir. Filesystem and JSON errors are
