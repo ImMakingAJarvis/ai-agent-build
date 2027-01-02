@@ -84,3 +84,25 @@ client tests use a fake broker and do not require RabbitMQ.
   `Element video failed: <title>, stage <stage>: <error>`.
 - `hasPublished` recognizes only a `published.json` with `ready: true`;
   redoing the stage removes `published.json`.
+
+## Voice stage
+
+- Claudia is designed once below `<ELEMENTS_DIR>/voices/claudia`. The design
+  request uses `audio.speak` with `mode=design`, the fixed Claudia instruction
+  and text, and `count=3`; `voice-1.wav` is copied to `claudia.wav` when the
+  selected voice is first created. No real person's recording is used as an
+  input.
+- Narration loads `script.json` and sends one `audio.speak` request for all
+  scenes whose `audio/<id>.wav` is missing. Each file is then checked with
+  `audio.transcribe`; the worker's index/artifact text is used when the Result
+  does not carry text directly.
+- WER normalisation lower-cases, strips punctuation, replaces digit runs and
+  spoken number runs with `num`, and collapses whitespace. The edit distance
+  is divided by the longer normalized word list, matching the stage's
+  insertion example (`a b c d` to `a b c d e` is 0.2). Above 0.10, only that
+  scene is regenerated and rechecked, at most twice; a still-bad file remains
+  in place and is appended to `flags.json` without duplicate entries.
+- The total of the speech Result's per-id `seconds` (with ffprobe fallback for
+  pre-existing files) must be inclusively between 50 and 75 seconds. `hasVoice`
+  requires every script scene to have its audio file; cleaning the voice stage
+  removes `audio/`.
