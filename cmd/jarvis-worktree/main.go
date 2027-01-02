@@ -4,6 +4,7 @@
 //
 //	jarvis-worktree ensure <slug> [--origin URL]
 //	jarvis-worktree get <slug> <instance-id> [--base REF] [--branch NAME]
+//	jarvis-worktree stack <slug> <instance-id> <branch>...
 //	jarvis-worktree release <slug> <instance-id> [--force]
 //	jarvis-worktree finish <slug> <instance-id> [--no-release] [--no-pr]
 //	jarvis-worktree prune <slug> [--older-than DUR]
@@ -39,6 +40,7 @@ func usage() {
 Usage:
   jarvis-worktree ensure  <slug> [--origin URL]     create/refresh the bare mirror
   jarvis-worktree get     <slug> <instance-id>     add (or re-attach) the instance tree; prints its path
+  jarvis-worktree stack   <slug> <instance-id> <branch>...  merge unmerged PR branches into a tree without work
   jarvis-worktree release <slug> <instance-id>     remove the instance tree (--force: even if dirty)
   jarvis-worktree finish  <slug> <instance-id>     commit/push/ensure PR, then release (--no-release: keep tree)
   jarvis-worktree prune   <slug>                   remove trees idle longer than --older-than (default 48h)
@@ -137,6 +139,26 @@ func main() {
 		path, err = store.Get(ctx, arg(0), arg(1), *base, *branch)
 		if err == nil {
 			fmt.Println(path)
+		}
+	case "stack":
+		if len(pos) < 3 {
+			usage()
+		}
+		var res worktreestore.StackResult
+		res, err = store.Stack(ctx, arg(0), arg(1), pos[2:])
+		if err == nil {
+			if res.Head != "" {
+				fmt.Println("head", res.Head)
+			}
+			for _, b := range res.Included {
+				fmt.Println("included", b)
+			}
+			for _, b := range res.Conflicts {
+				fmt.Println("conflict", b)
+			}
+			for _, b := range res.Skipped {
+				fmt.Println("skipped", b)
+			}
 		}
 	case "release":
 		if len(pos) != 2 {
