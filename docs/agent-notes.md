@@ -9,10 +9,11 @@ Nathan has asked about.
 The Jarvis Memory Service (`jarvis-memory`, `127.0.0.1:8101`) re-scans every
 15 minutes and already indexes: every past job's spec, state and transcript
 (`job`/`jobs`), the pending queue, the kanban board, and a snapshot of all repo
-docs (`repo-doc` — every `.md`/`.txt`, including `notes/conversations/`). So
-"what did we do in job X" was already searchable. What was missing was a home
-for the agent's own **categorical, durable** notes and a cheap way to make a
-fresh note searchable *immediately*.
+docs (`repo-doc` — every `.md`/`.txt` except Discord logs), plus Discord
+conversation entries (`chat` — owner-scoped, with assistant replies kept with
+their owner). So "what did we do in job X" was already searchable. What was
+missing was a home for the agent's own **categorical, durable** notes and a
+cheap way to make a fresh note searchable *immediately*.
 
 ## The three buckets
 

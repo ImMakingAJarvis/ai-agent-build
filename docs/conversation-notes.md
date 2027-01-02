@@ -20,6 +20,8 @@ two note streams, both under `notes/conversations/` in this repo.
    into per-user history, retaining a rolling suffix of at least 10,000
    engine tokens (configurable with `JARVIS_CHAT_HISTORY_TOKENS`). The log
    itself is unbounded, so restarts do not erase the conversation.
+   The memory service also indexes the chat entries as owner-scoped `chat`
+   documents, so turns older than that window stay searchable.
 
 The agent reads the Discord logs when it needs context from earlier talks
 and writes distilled takeaways into its own agent notes — it does not
