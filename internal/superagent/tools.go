@@ -57,6 +57,19 @@ func Specs() []ToolSpec {
 	}
 }
 
+// Specs lists the built-in tools followed by the enabled plugins, in registry order.
+func (t *Tools) Specs() []ToolSpec {
+	specs := Specs()
+	if t == nil {
+		return specs
+	}
+	for _, p := range t.Plugins {
+		m := p.Manifest()
+		specs = append(specs, ToolSpec{Name: m.Tool, Description: m.Args})
+	}
+	return specs
+}
+
 // Tools executes the file- and shell-tools. Control tools (step_done,
 // replan, finish) are handled by the agent loop.
 type Tools struct {

@@ -43,6 +43,33 @@ hi alice
 	}
 }
 
+func TestInterleavedReplyStaysWithItsOwner(t *testing.T) {
+	const logText = `[2026-12-31 00:00:00] Nathan: private question
+
+[2026-12-31 00:00:02] user:alice: hi
+
+[2026-12-31 00:00:05] Jarvis:
+private answer
+
+[2026-12-31 00:00:06] Jarvis[user:alice]:
+hello
+
+[2026-12-31 00:01:00] user:alice: old format question
+
+[2026-12-31 00:01:00] Jarvis:
+old format answer
+`
+	var got []string
+	for _, e := range parseConversationLog(strings.NewReader(logText)) {
+		got = append(got, e.Owner+"/"+e.Role)
+	}
+	d := users.DefaultOwner
+	want := d + "/user alice/user " + d + "/assistant alice/assistant alice/user alice/assistant"
+	if strings.Join(got, " ") != want {
+		t.Fatalf("owners = %v, want %s", got, want)
+	}
+}
+
 func TestHistoryLoadReplaysRecentTokenWindow(t *testing.T) {
 	dir := t.TempDir()
 	logText := `[2026-12-30 10:00:00] Nathan: old question

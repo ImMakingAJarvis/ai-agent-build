@@ -1,6 +1,6 @@
 // question.go — a job's question to its owner. The job asks, yields, and
-// waits; the owner answers by Discord reply or on the dashboard; only that
-// job's next round sees the answer. One file per question under
+// waits; the owner answers by Discord reply or on the dashboard, or merges
+// the PR it is about (question_pr.go); only that job's next round sees it. One file per question under
 // <data>/questions, so the sender and the pages never walk the job store.
 package agentjob
 
@@ -35,7 +35,10 @@ type Question struct {
 	AskedAt    string `json:"asked_at"`
 	Answer     string `json:"answer,omitempty"`
 	AnsweredAt string `json:"answered_at,omitempty"`
-	Via        string `json:"via,omitempty"` // "discord" or "dashboard"
+	Via        string `json:"via,omitempty"` // "discord", "dashboard" or ViaMerge
+	// PRs are the pull requests whose merge also settles the question, once
+	// all of them are merged.
+	PRs []PRRef `json:"prs,omitempty"`
 	// MsgID is the Discord message that carries the question; Marked is set
 	// once that message says the question is no longer open.
 	MsgID  string `json:"msg_id,omitempty"`
@@ -59,7 +62,8 @@ func (s *Store) questionPath(qid string) (string, error) {
 
 // Ask parks the running job on a question to its owner. done is what the
 // round has finished so far; it becomes the woken round's continuation.
-func (s *Store) Ask(jobID, text, done string) (Question, error) {
+// With prs, the merge of all of them settles the question too.
+func (s *Store) Ask(jobID, text, done string, prs ...PRRef) (Question, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return Question{}, errors.New("agentjob: empty question")
@@ -74,7 +78,7 @@ func (s *Store) Ask(jobID, text, done string) (Question, error) {
 	}
 	now := time.Now().UTC()
 	q := Question{ID: "q-" + hex.EncodeToString(b[:]), Job: jobID, Title: j.Title, Owner: j.Owner,
-		Text: text, AskedAt: now.Format(time.RFC3339)}
+		Text: text, AskedAt: now.Format(time.RFC3339), PRs: prs}
 	corr := questionCorr + q.ID
 	until := now.Add(QuestionWait)
 	if strings.TrimSpace(done) == "" {
@@ -85,10 +89,15 @@ func (s *Store) Ask(jobID, text, done string) (Question, error) {
 	if prev, err := s.ReadContinuation(jobID); err == nil {
 		cont.RoundCount = prev.RoundCount + 1
 	}
+	flight, next := "- "+corr+": the owner's answer to: "+text, "Read the owner's answer and carry on."
+	if list := q.PRList(); list != "" {
+		flight += "\n  (or the merge of " + list + ", whichever comes first)"
+		next = "Read under OWNER ANSWERS whether the owner replied or " + list + " merged, and carry on."
+	}
 	md := RenderContinuationMD(jobID, map[string]string{
 		SectionGoal: j.Title, SectionDone: done,
-		SectionFlight: "- " + corr + ": the owner's answer to: " + text,
-		SectionNext:   "Read the owner's answer and carry on.",
+		SectionFlight: flight,
+		SectionNext:   next,
 	})
 	if err := s.WriteFile(jobID, "continuation.md", []byte(md)); err != nil {
 		return Question{}, err
@@ -153,9 +162,11 @@ func (s *Store) Questions() ([]Question, error) {
 // IsOpen reports whether q still wants an answer: unanswered, and its job
 // is still waiting for it.
 func (s *Store) IsOpen(q Question) bool {
-	if q.AnsweredAt != "" {
-		return false
-	}
+	return q.AnsweredAt == "" && s.waitsOn(q)
+}
+
+// waitsOn reports whether q's job is still parked on it.
+func (s *Store) waitsOn(q Question) bool {
 	j, err := s.Get(q.Job)
 	return err == nil && j.Status == Waiting && slices.Contains(j.WaitOn, questionCorr+q.ID)
 }
@@ -203,12 +214,17 @@ func (s *Store) AnswerQuestion(qid, answer, via string) (Question, error) {
 	if err != nil {
 		return Question{}, err
 	}
-	corr := questionCorr + qid
-	if err := s.RecordResult(out.Job, corr, "answered, see OWNER ANSWERS"); err != nil {
-		return out, err
+	return out, s.wakeAsker(out)
+}
+
+// wakeAsker wakes the job whose question was just settled.
+func (s *Store) wakeAsker(q Question) error {
+	corr := questionCorr + q.ID
+	if err := s.RecordResult(q.Job, corr, "settled, see OWNER ANSWERS"); err != nil {
+		return err
 	}
-	_, err = s.Wake(out.Job, corr)
-	return out, err
+	_, err := s.Wake(q.Job, corr)
+	return err
 }
 
 // answersBlock is the prompt section with what the owner told this job.
@@ -219,7 +235,12 @@ func (s *Store) answersBlock(jobID string) string {
 	}
 	var b strings.Builder
 	for _, q := range qs {
-		if q.Job == jobID && q.AnsweredAt != "" {
+		if q.Job != jobID || q.AnsweredAt == "" {
+			continue
+		}
+		if q.Via == ViaMerge {
+			fmt.Fprintf(&b, "You asked: %s\nThe owner did not reply; the merge you waited for happened (%s): %s The deploy from main can lag the merge by a few minutes: check that it is live before you verify it.\n", q.Text, q.AnsweredAt, q.Answer)
+		} else {
 			fmt.Fprintf(&b, "You asked: %s\nOwner answered (%s, %s): %s\n", q.Text, q.Via, q.AnsweredAt, q.Answer)
 		}
 	}
