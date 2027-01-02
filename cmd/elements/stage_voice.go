@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -608,6 +609,11 @@ func runVoice(ctx context.Context, e *Episode) error {
 			durations[id] = seconds
 		}
 	}
+
+	if err := submitImages(ctx, e); err != nil {
+		return fmt.Errorf("voice: images: %w", err)
+	}
+	log.Printf("voice: submitted the scene images in the same window")
 
 	for _, scene := range scenes {
 		if err := checkVoiceScene(ctx, caps, e, claudia, scene, durations); err != nil {

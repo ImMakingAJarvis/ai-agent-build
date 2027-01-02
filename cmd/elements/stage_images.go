@@ -447,8 +447,8 @@ func submitImagesWithCaps(ctx context.Context, caps imageCapabilityCaller, e *Ep
 	return sheets, nil
 }
 
-// submitImages is the small entry point used by the voice stage when it wants
-// to submit narration and images in the same swap window.
+// submitImages is the entry point used by the voice and images stages to
+// submit missing sheets and scenes without running the describe checks.
 func submitImages(ctx context.Context, e *Episode) error {
 	caps, err := newImagesCaps(ctx)
 	if err != nil {
@@ -559,6 +559,9 @@ func runImages(ctx context.Context, e *Episode) error {
 	if e == nil {
 		return fmt.Errorf("images: episode is nil")
 	}
+	if err := submitImages(ctx, e); err != nil {
+		return err
+	}
 	caps, err := newImagesCaps(ctx)
 	if err != nil {
 		return fmt.Errorf("images: open capability client: %w", err)
@@ -567,7 +570,7 @@ func runImages(ctx context.Context, e *Episode) error {
 	if err != nil {
 		return err
 	}
-	sheets, err := submitImagesWithCaps(ctx, caps, e, scenes, credits)
+	sheets, err := makeCharacterSheets(ctx, caps, e, scenes, credits)
 	if err != nil {
 		return err
 	}

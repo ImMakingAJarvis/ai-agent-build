@@ -123,9 +123,13 @@ client tests use a fake broker and do not require RabbitMQ.
   selected voice is first created. No real person's recording is used as an
   input.
 - Narration loads `script.json` and sends one `audio.speak` request for all
-  scenes whose `audio/<id>.wav` is missing. Each file is then checked with
-  `audio.transcribe`; the worker's index/artifact text is used when the Result
-  does not carry text directly.
+  scenes whose `audio/<id>.wav` is missing. After that result, `runVoice`
+  calls `submitImages` before any `audio.transcribe` check: missing character
+  sheets and scene images are submitted in the same swap window, and
+  transcription remains afterward on its CPU placement. Submission failures
+  are returned as `voice: images: ...`.
+- Each file is then checked with `audio.transcribe`; the worker's
+  index/artifact text is used when the Result does not carry text directly.
 - WER normalisation lower-cases, strips punctuation, replaces digit runs and
   spoken number runs with `num`, and collapses whitespace. The edit distance
   is divided by the longer normalized word list, matching the stage's
@@ -211,8 +215,14 @@ client tests use a fake broker and do not require RabbitMQ.
 
 ## Images stage
 
-- `runImages` loads `storyboard.json`, `credits.json`, and `flags.json`. For
-  each real person named in a scene, an acceptable credit first stages
+- `submitImages` loads `storyboard.json` and `credits.json`, creates missing
+  character sheets, and submits every missing scene image before writing the
+  results to `images/`. `runImages` calls it first, then keeps the
+  `image.describe` checks, retries, and flags; a direct images-stage run still
+  generates missing outputs.
+- The inputs used by submission and checking are `storyboard.json`,
+  `credits.json`, and `flags.json`. For each real person named in a scene, an
+  acceptable credit first stages
   `refs/<file>` in `ART_REFS_DIR` (default `/var/lib/jarvis/art/refs`) as
   `el-<slug>-sheet-<key>.jpg`. The sheet request uses the fixed style prompt,
   `model=klein`, `size=16x9`, seed 700, and only that staged portrait name;
