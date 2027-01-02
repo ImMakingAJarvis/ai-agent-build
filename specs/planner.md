@@ -165,3 +165,16 @@ End to end: upload a plan on the dashboard, press Run planning now, and watch
   `remove_card` with a missing card ID is refused and leaves the draft unchanged.
 - The plan outgrows the context (131072 tokens): it fails and asks to split
   the request. Past two thirds the read tools are refused, so it writes.
+
+## Review windows
+
+- 10 or more ready reviews open a window at any hour with reason `reviews`;
+  fewer wait for the night window or the button, which also open for reviews
+  alone.
+- The usual rules hold: a brain round, 10 quiet minutes, and a message, call or
+  game ends the window. Reviews run first, and a `reviews` window runs only
+  reviews.
+- `serving` (`reviews`, `plans` or empty) is written to `state.json`.
+- `cooldown_minutes` applies after a review window is cut short.
+- The backlog comes from `~/.local/share/jarvis/review/queue.json`; anything
+  older than 15 minutes reads as 0 ready reviews.

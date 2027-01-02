@@ -294,3 +294,12 @@ real merge the record's `settled_at` field still appears in
   opens a window, so a request made at noon waits for the next one.
 - None yet: the services are defined but not brought up as of
   2026-11-19 (plan job 12 defers `docker compose up` to the merge).
+
+## The offline loop
+
+The offline reviewer path uses `cmd/review-broker` and `cmd/review-offline`
+instead of the RabbitMQ consumer and the review App. The review-bot plugin
+stays off on this path. `config/review.yaml` carries `batch` (`size` 10,
+`cooldown_minutes` 60, `per_review_minutes` 45, `max_attempts` 2), `authors`
+(`Nathan219`, `thisappismakingajarvis[bot]`), and the extra `sensitive_paths`.
+See `specs/review-broker.md` for the round, socket and merge contract.
