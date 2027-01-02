@@ -216,7 +216,9 @@ through the primary bot (nathan's, else the first running).
   everywhere.
 - Conversation logs under `notes/conversations/` (mounted). Startup replay
   reads `discord-*.md`, skips `Audit` entries, and keeps chat history separate
-  per owner. `/v1/tokenize` supplies exact content-token counts; if it is
+  per owner: an untagged `Jarvis:` reply is the default owner's, unless it
+  shares its timestamp with the user entry above it (the old combined
+  format). `/v1/tokenize` supplies exact content-token counts; if it is
   unavailable, the history store falls back to a local estimate rather than
   failing the chat turn.
 - **Catch-up cursor** `~/.local/share/jarvis/chat-catchup-<userID>.json`:
