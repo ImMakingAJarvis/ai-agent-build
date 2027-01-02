@@ -335,6 +335,9 @@ func (h *botHub) startBotLocked(spec botSpec) {
 		// arrived while it was away (internal/chat/catchup.go).
 		StateFile:     catchUpStateFile(spec.user.ID),
 		CatchUpWindow: catchUpWindow(),
+		AuditHook: func(in chat.Incoming) {
+			logAuditIncoming(spec.user.ID, in.Content)
+		},
 	})
 	if err != nil {
 		log.Printf("jarvis-chat: bot for %s failed to start: %v", spec.user.ID, err)
