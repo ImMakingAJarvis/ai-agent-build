@@ -171,6 +171,56 @@ func TestParseJSON(t *testing.T) {
 	}
 }
 
+func TestParseNormalizesDuplicateIDs(t *testing.T) {
+	raw := []byte(`{"verdict":"changes_requested","summary":"needs work","comments":[
+		{"path":"a.go","line":1,"body":"first","id":"F2","severity":"blocker"},
+		{"path":"b.go","line":2,"body":"second"},
+		{"path":"c.go","line":3,"body":"third","id":"F2"},
+		{"path":"d.go","line":4,"body":"fourth","id":"F1"}
+	]}`)
+	tests := []struct {
+		name  string
+		parse func() (Verdict, error)
+	}{
+		{
+			name: "Parse",
+			parse: func() (Verdict, error) {
+				return Parse("```review-verdict\n" + string(raw) + "\n```")
+			},
+		},
+		{
+			name: "ParseJSON",
+			parse: func() (Verdict, error) {
+				return ParseJSON(raw)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			v, err := tc.parse()
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			wantIDs := []string{"F1", "F2", "F3", "F4"}
+			if len(v.Comments) != len(wantIDs) {
+				t.Fatalf("got %d comments, want %d", len(v.Comments), len(wantIDs))
+			}
+			for i, c := range v.Comments {
+				if c.ID != wantIDs[i] {
+					t.Errorf("comment %d id = %q, want %q", i, c.ID, wantIDs[i])
+				}
+			}
+			blockers := v.Blockers()
+			if len(blockers) != 1 || blockers[0].ID != "F1" {
+				t.Errorf("blockers = %+v, want only F1", blockers)
+			}
+			if got := v.Effective(); got != ChangesRequested {
+				t.Errorf("Effective = %q, want %q", got, ChangesRequested)
+			}
+		})
+	}
+}
+
 func TestEffective(t *testing.T) {
 	tests := []struct {
 		name    string
