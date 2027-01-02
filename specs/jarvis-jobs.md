@@ -1070,5 +1070,14 @@ minutes old (specs/jarvis-benchrun.md).
   decides whether to import the six jobs.
 - **Agent lifecycle events (plg-8).** `runnerFor` wraps the error queue reporter with an event publisher: every job that settles (done or failed) publishes an `agent.<job>.<state>` event on the `events` exchange with broker confirmation (5 s timeout). The subject is the job id with `.` replaced by `_` (routing-key segment); `JobID` and `Data` carry the real id, plus `driver`, `model`, `epic`, `branch` and `worktree`. Publish failures log one line to stderr and never fail the job.
 
-- `jarvis-jobs ask <id> "question" [--done TEXT]`: park the running job on
-  a question to its owner (see specs/chat.md, "Jobs' questions").
+- `jarvis-jobs ask <id> "question" [--done TEXT] [--pr N|URL]...`: park the
+  running job on a question to its owner (see specs/chat.md, "Jobs'
+  questions"). With `--pr` the job wakes on whichever comes first: the
+  owner's reply, or the merge of every named PR (the switchboard sees it,
+  specs/switchboard.md). Either one settles the question and closes both.
+  Without `--pr`, the PRs are read from a question that mentions merging
+  ("PR #972 is still open, please merge it"). `gh` is asked for each PR's
+  state first: merged and closed ones are not waited for, and if every
+  `--pr` is already merged the command refuses, so the round carries on.
+  A PR closed without merging later does not wake the job; the owner's
+  reply still does.
