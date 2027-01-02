@@ -14,16 +14,35 @@ import (
 
 // fakeModel replays scripted replies, one per Chat call.
 type fakeModel struct {
-	replies []string
-	calls   int
+	replies  []string
+	calls    int
+	messages [][]Message
 }
 
 func (f *fakeModel) Chat(ctx context.Context, msgs []Message) (string, error) {
 	f.calls++
+	f.messages = append(f.messages, append([]Message(nil), msgs...))
 	if f.calls > len(f.replies) {
 		return "", errors.New("no more scripted replies")
 	}
 	return f.replies[f.calls-1], nil
+}
+
+// fakeSource returns each batch on successive drains, then stays empty.
+type fakeSource struct {
+	name    string
+	batches [][]string
+	calls   int
+}
+
+func (s *fakeSource) Name() string { return s.name }
+
+func (s *fakeSource) Drain(ctx context.Context) ([]string, error) {
+	s.calls++
+	if s.calls <= len(s.batches) {
+		return s.batches[s.calls-1], nil
+	}
+	return nil, nil
 }
 
 func testAgent(t *testing.T, dir string, replies []string) (*Agent, *fakeModel) {
@@ -302,4 +321,70 @@ func TestFinishRejectedReplans(t *testing.T) {
 	if !res.OK {
 		t.Fatalf("res = %+v, want OK after the replan", res)
 	}
+}
+
+func TestAgentDrainsInbox(t *testing.T) {
+	replies := []string{
+		`{"steps": ["one step"], "done_criteria": "done"}`,
+		actionOf("shell", map[string]any{"cmd": "echo first"}),
+		`<ACTION>{"tool": "step_done", "args": {"note": "done"}}</ACTION>`,
+		`{"ok": true, "summary": "done"}`,
+	}
+	run := func(t *testing.T, inbox *Inbox) *fakeModel {
+		t.Helper()
+		a, fm := testAgent(t, t.TempDir(), replies)
+		a.Inbox = inbox
+		res, err := a.Run(context.Background(), "goal")
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if !res.OK {
+			t.Fatalf("res = %+v, want OK", res)
+		}
+		return fm
+	}
+
+	t.Run("events", func(t *testing.T) {
+		source := &fakeSource{name: "mailbox", batches: [][]string{{"review_request for j1"}}}
+		fm := run(t, &Inbox{Sources: []Source{source}})
+		if len(fm.messages) < 2 {
+			t.Fatalf("model calls = %d, want at least 2", len(fm.messages))
+		}
+		// Call 0 is planning; call 1 is the first executor turn.
+		found := false
+		for _, msg := range fm.messages[1] {
+			if msg.Role == "user" &&
+				strings.HasPrefix(msg.Content, "EVENTS that arrived while you were working") &&
+				strings.Contains(msg.Content, "[mailbox] review_request for j1") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("second Chat call did not contain the drained event: %#v", fm.messages[1])
+		}
+	})
+
+	t.Run("empty", func(t *testing.T) {
+		source := &fakeSource{name: "mailbox"}
+		fm := run(t, &Inbox{Sources: []Source{source}})
+		for call, msgs := range fm.messages {
+			for _, msg := range msgs {
+				if strings.Contains(msg.Content, "EVENTS that arrived") {
+					t.Fatalf("call %d contains an event observation for an empty inbox: %q", call, msg.Content)
+				}
+			}
+		}
+		if len(fm.messages) < 2 {
+			t.Fatalf("model calls = %d, want at least 2", len(fm.messages))
+		}
+		step := fm.messages[1]
+		if len(step) < 2 || step[0].Role != "system" || step[1].Role != "user" ||
+			!strings.HasPrefix(step[1].Content, "Execute step 1: ") {
+			t.Fatalf("first executor messages changed: %#v", step)
+		}
+	})
+
+	t.Run("nil inbox", func(t *testing.T) {
+		run(t, nil)
+	})
 }
