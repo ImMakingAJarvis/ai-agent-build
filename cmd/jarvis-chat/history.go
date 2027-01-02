@@ -240,19 +240,24 @@ type conversationEntry struct {
 	Content string
 }
 
-var conversationHeader = regexp.MustCompile(`^\[[^\]]+\] (Nathan|Jarvis|Jarvis\[user:[^\]]+\]|user:[^\]]+):(.*)$`)
+var conversationHeader = regexp.MustCompile(`^\[([^\]]+)\] (Nathan|Jarvis|Jarvis\[user:[^\]]+\]|user:[^\]]+):(.*)$`)
 var auditHeader = regexp.MustCompile(`^\[[^\]]+\] (Audit|Audit\(user:[^\]]+\)):(.*)$`)
 
 // parseConversationLog reads both the old combined exchange format and the
 // new separate user/assistant entries. Content may span lines; a header is
 // recognized only at the start of a line. Blank separators are trimmed when
 // an entry is flushed.
+//
+// An untagged "Jarvis:" belongs to the default owner, except in the old
+// format, which wrote a question and its reply together under one timestamp:
+// there it belongs to the user above it. Inheriting across timestamps would
+// give a member who wrote in between the reply meant for the default owner.
 func parseConversationLog(r io.Reader) []conversationEntry {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 1024), 1024*1024)
 	var out []conversationEntry
 	var current *conversationEntry
-	lastUserOwner := ""
+	lastUserOwner, lastUserAt := "", ""
 	skippingAudit := false
 	flush := func() {
 		if current != nil {
@@ -274,16 +279,16 @@ func parseConversationLog(r io.Reader) []conversationEntry {
 		if match != nil {
 			skippingAudit = false
 			flush()
-			speaker := match[1]
-			content := strings.TrimPrefix(match[2], " ")
+			at, speaker := match[1], match[2]
+			content := strings.TrimPrefix(match[3], " ")
 			if speaker == "Jarvis" || strings.HasPrefix(speaker, "Jarvis[user:") {
-				owner := lastUserOwner
+				owner := users.DefaultOwner
+				if at == lastUserAt {
+					owner = lastUserOwner
+				}
 				if strings.HasPrefix(speaker, "Jarvis[user:") {
 					owner = strings.TrimSuffix(strings.TrimPrefix(speaker, "Jarvis["), "]")
 					owner = strings.TrimPrefix(owner, "user:")
-				}
-				if owner == "" {
-					continue
 				}
 				current = &conversationEntry{Owner: owner, Role: "assistant", Content: content}
 				continue
@@ -294,7 +299,7 @@ func parseConversationLog(r io.Reader) []conversationEntry {
 			} else {
 				owner = strings.TrimPrefix(speaker, "user:")
 			}
-			lastUserOwner = owner
+			lastUserOwner, lastUserAt = owner, at
 			current = &conversationEntry{Owner: owner, Role: "user", Content: content}
 			continue
 		}
