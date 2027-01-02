@@ -87,3 +87,19 @@ Run `go test ./cmd/elements/ -run TestRunner`,
   `Element video failed: <title>, stage <stage>: <error>`.
 - `hasPublished` recognizes only a `published.json` with `ready: true`;
   redoing the stage removes `published.json`.
+
+## Script stage
+
+- `runScript` loads `facts.json` from the episode root, asks the brain once for
+  eight scenes, validates the result, and then asks one fact-support check per
+  scene. An unsupported scene with a non-empty rewrite is replaced and the
+  change is logged; supported scenes are left byte-identical. The final script
+  is validated again before `script.json` is written atomically.
+- The initial prompt requests exactly eight scenes with one or two sentences
+  each and 140–150 words in total. Validation enforces ids `01` through `08`,
+  non-empty narrations, known `fact_ids`, and a total of 130–160 words using
+  `strings.Fields`. Sentence counting protects `Dr`, `Mr`, `Mrs`, `St`, `ca`,
+  and digit-dot-digit decimals.
+- `script.json` contains `[]Scene` with `id`, `narration`, and `fact_ids`.
+  `hasScript` recognizes a JSON array with eight scenes, and `cleanScript`
+  removes the file when the stage is redone.
