@@ -122,18 +122,26 @@ func TestMemorySearch(t *testing.T) {
 	defer srv.Close()
 
 	tl := testTools(t, t.TempDir())
-	tl.MemoryURL = srv.URL
-	obs, err := tl.Run(context.Background(), act("memory_search", map[string]any{"query": "wake word"}))
+	tool := memoryTool{}
+	env := ToolEnv{Values: map[string]any{"memory_url": srv.URL}, HTTP: tl.HTTP}
+	obs, err := tool.Execute(context.Background(), env, map[string]any{"query": "wake word"})
 	if err != nil {
-		t.Fatalf("Run: %v", err)
+		t.Fatalf("Execute: %v", err)
 	}
 	if gotQuery != "wake word" || !strings.Contains(obs, "old job") || !strings.Contains(obs, "0.90") {
 		t.Fatalf("obs = %q (query=%q)", obs, gotQuery)
 	}
 	// Unreachable memory service degrades to an observation, not an error.
-	tl.MemoryURL = "http://127.0.0.1:1"
-	if obs, err := tl.Run(context.Background(), act("memory_search", map[string]any{"query": "x"})); err != nil || !strings.Contains(obs, "unreachable") {
+	env.Values["memory_url"] = "http://127.0.0.1:1"
+	if obs, err := tool.Execute(context.Background(), env, map[string]any{"query": "x"}); err != nil || !strings.Contains(obs, "unreachable") {
 		t.Fatalf("unreachable: %q err=%v", obs, err)
+	}
+
+	// Without the dispatch prerequisite there is no registered plugin, so the
+	// old hardcoded memory arm must no longer answer this call.
+	_, err = tl.Run(context.Background(), Action{Tool: "memory_search", Args: json.RawMessage(`{"query":"x"}`)})
+	if err == nil || !strings.Contains(err.Error(), "unknown tool") {
+		t.Fatalf("unregistered memory_search: err=%v", err)
 	}
 }
 

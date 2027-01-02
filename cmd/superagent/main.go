@@ -64,7 +64,7 @@ func main() {
 	}
 
 	tools := superagent.NewTools(wd)
-	tools.MemoryURL = *memoryURL
+	tools.EnableMemory(*memoryURL)
 	if *noGuard {
 		tools.Guard.Disabled = true
 	}

@@ -263,6 +263,10 @@ func (a *Agent) executorPrompt(goal string, plan Plan, doneNotes []string) strin
 	for _, s := range specs {
 		fmt.Fprintf(&b, "- %s: %s\n", s.Name, s.Description)
 	}
+	for _, p := range a.Tools.Plugins {
+		m := p.Manifest()
+		fmt.Fprintf(&b, "- %s: %s\n", m.Tool, m.Args)
+	}
 	b.WriteString(`
 Rules:
 - Every reply MUST end with exactly one ACTION block, nothing after it:
