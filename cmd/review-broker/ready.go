@@ -18,7 +18,7 @@ const (
 	StateReady         = "ready"
 	StateReviewing     = "reviewing"
 	StateWaitingCoder  = "waiting_coder"
-	StateWaitingNathan = "waiting_nathan"
+	StateWaitingOwner = "waiting_owner"
 )
 
 // GitHub is the part of the GitHub client needed to build a review queue.
@@ -116,22 +116,22 @@ func States(ctx context.Context, gh GitHub, share string, cfg reviewcfg.Config, 
 
 		switch {
 		case p.Draft:
-			row.State = StateWaitingNathan
+			row.State = StateWaitingOwner
 			row.Why = "draft"
 		case p.Fork:
-			row.State = StateWaitingNathan
+			row.State = StateWaitingOwner
 			row.Why = "fork"
 		case p.BaseRef != "main":
-			row.State = StateWaitingNathan
+			row.State = StateWaitingOwner
 			row.Why = "base is not main"
 		case !cfg.AuthorAllowed(p.Author):
-			row.State = StateWaitingNathan
+			row.State = StateWaitingOwner
 			row.Why = "author is not in authors"
 		case fixOpen != nil && fixOpen(p.Number):
 			row.State = StateWaitingCoder
 			row.Why = "fix job open"
 		case len(rounds) >= cfg.MaxRounds:
-			row.State = StateWaitingNathan
+			row.State = StateWaitingOwner
 			row.Why = fmt.Sprintf("no agreement after %d rounds", len(rounds))
 		case reviewedHead(share, p.Number, p.HeadSHA):
 			continue
