@@ -5,8 +5,9 @@
 // owns the envelope's contract for every delivery:
 //
 //   - idempotent by correlation_id (invariant 4): before doing work it
-//     checks <out_dir>/.done-<corr>; a redelivery republishes the stored
-//     Result and acks — the work is never redone;
+//     checks <out_dir>/.done-<corr>; a redelivery of a completed Result
+//     republishes it and acks — the work is never redone. Timeout Results
+//     are not cached, so a retry with the same id can run;
 //   - results are published to the request's ReplyTo in confirm mode and
 //     the delivery is acked only after the broker confirms the result
 //     (invariant 3: nothing is lost, even across a crash between work and
@@ -96,7 +97,7 @@ const PostStepTimeout = 5 * time.Minute
 // worker's default — so the handler writes its artifacts there. Return an
 // error to burn an attempt (see the package comment); return a Result to
 // finish. The handler must not publish the Result itself: the SDK does,
-// in confirm mode, after writing the idempotency marker.
+// in confirm mode, after writing the idempotency marker for completed Results.
 type Handler interface {
 	Handle(ctx context.Context, req queue.Message) (queue.Result, error)
 }
@@ -594,30 +595,39 @@ func (w *Worker) handle(ctx context.Context, del amqp.Delivery) {
 
 	// Invariant 4: a redelivery must not redo work. The marker stores the
 	// Result, so the reply can be re-sent without re-running the handler.
+	// A timeout is not a completed request: it must not pin a later retry
+	// that reuses the same correlation id to an old timeout Result.
 	marker := queue.DoneMarker(outDir, req.CorrelationID)
 	if b, merr := os.ReadFile(marker); merr == nil {
 		res, rerr := queue.DecodeResult(b)
-		w.log.Printf("capworker %s: %s already done (redelivery); republishing stored result", w.cfg.Cap, req.CorrelationID)
-		if rerr == nil {
-			if perr := w.publishResult(ctx, req.ReplyTo, res); perr != nil {
-				// The work is done (the marker proves it) and the re-reply
-				// failed: dead-letter with the reason rather than blocking
-				// the queue unacked. A requeue of the dead letter re-runs
-				// this same path — re-reply from the marker, no redo.
-				w.log.Printf("capworker %s: re-reply %s: %v — dead-lettering", w.cfg.Cap, req.CorrelationID, perr)
-				w.emit(req, "failed", map[string]any{"error": "re-reply failed: " + perr.Error()})
-				del.Nack(false, false)
-				return
+		if rerr == nil && res.Status == queue.ResultTimeout {
+			w.log.Printf("capworker %s: %s ignoring stale timeout marker; retrying", w.cfg.Cap, req.CorrelationID)
+			if rmerr := os.Remove(marker); rmerr != nil {
+				w.log.Printf("capworker %s: remove stale timeout marker %s: %v", w.cfg.Cap, marker, rmerr)
 			}
 		} else {
-			// The marker exists but its stored result is unreadable: the
-			// work was done (do not redo it — invariant 4) and the reply
-			// cannot be rebuilt. Ack and let the flow queue's own
-			// deadline (the switchboard's timeout wake) close the loop.
-			w.log.Printf("capworker %s: marker %s unreadable (%v); acking without re-reply", w.cfg.Cap, marker, rerr)
+			w.log.Printf("capworker %s: %s already done (redelivery); republishing stored result", w.cfg.Cap, req.CorrelationID)
+			if rerr == nil {
+				if perr := w.publishResult(ctx, req.ReplyTo, res); perr != nil {
+					// The work is done (the marker proves it) and the re-reply
+					// failed: dead-letter with the reason rather than blocking
+					// the queue unacked. A requeue of the dead letter re-runs
+					// this same path — re-reply from the marker, no redo.
+					w.log.Printf("capworker %s: re-reply %s: %v — dead-lettering", w.cfg.Cap, req.CorrelationID, perr)
+					w.emit(req, "failed", map[string]any{"error": "re-reply failed: " + perr.Error()})
+					del.Nack(false, false)
+					return
+				}
+			} else {
+				// The marker exists but its stored result is unreadable: the
+				// work was done (do not redo it — invariant 4) and the reply
+				// cannot be rebuilt. Ack and let the flow queue's own
+				// deadline (the switchboard's timeout wake) close the loop.
+				w.log.Printf("capworker %s: marker %s unreadable (%v); acking without re-reply", w.cfg.Cap, marker, rerr)
+			}
+			del.Ack(false)
+			return
 		}
-		del.Ack(false)
-		return
 	}
 
 	// Deadline passed before pickup: a terminal timeout. The switchboard
@@ -747,17 +757,22 @@ func outcomeOf(herr error, res queue.Result) string {
 	return res.Status
 }
 
-// finish is the terminal success path (status ok, or a deadline timeout):
-// stamp the envelope fields, write the idempotency marker, publish the
-// Result in confirm mode, emit the done event, and ack. The marker is
-// written BEFORE the reply: a crash in between leaves a redelivery that
-// re-replies from the marker instead of redoing the work (invariant 3).
-// If the publish itself fails the delivery is dead-lettered (the marker
-// keeps any future redelivery from redoing the work).
+// finish is the terminal path: stamp the envelope fields, write the
+// idempotency marker for a completed Result, publish the Result in confirm
+// mode, emit the done event, and ack. A timeout is not a completed request,
+// so it is published without a marker; otherwise a later request reusing
+// the correlation id would inherit the old timeout instead of retrying.
+// For a completed Result the marker is written BEFORE the reply: a crash in
+// between leaves a redelivery that re-replies from the marker instead of
+// redoing the work (invariant 3). If the publish itself fails the delivery
+// is dead-lettered (the marker keeps any future redelivery from redoing the
+// work).
 func (w *Worker) finish(ctx context.Context, del amqp.Delivery, req queue.Message, outDir string, res queue.Result) {
 	res = w.stamp(req, res)
-	if merr := writeMarker(outDir, req.CorrelationID, res); merr != nil {
-		w.log.Printf("capworker %s: %s: write marker: %v", w.cfg.Cap, req.CorrelationID, merr)
+	if res.Status != queue.ResultTimeout {
+		if merr := writeMarker(outDir, req.CorrelationID, res); merr != nil {
+			w.log.Printf("capworker %s: %s: write marker: %v", w.cfg.Cap, req.CorrelationID, merr)
+		}
 	}
 	if req.ReplyTo == "" {
 		w.log.Printf("capworker %s: %s has no ReplyTo; result kept at %s, acking", w.cfg.Cap, req.CorrelationID, outDir)
