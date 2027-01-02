@@ -339,6 +339,15 @@ the NoBrakes switches, `restart`, `mcp-token`).
   (`gate_fails` +1, the next prompt starts with the failed check); the
   `MaxGateFails` (2nd) failure fails it. No runnable check or no worktree:
   not run. Every round's prompt lists the commands (ACCEPTANCE GATE).
+- **Stacked trees** (`internal/agentjob/stack.go`): a dependency is done
+  once its PR is open, so a job can start before that code is on main. The
+  runner merges the open PR branches of all its dependencies, direct and
+  indirect, into the job's tree (`jarvis-worktree stack`) and the prompt
+  gets a `STACKED` note: build on it, do not ask for the merge, open the PR
+  against main and name the PRs to merge first. A tree that already holds
+  work is not changed; the note names what is missing. Nothing is merged
+  into main. If `gh` or the stack step fails the round runs on plain main.
+  `JARVIS_NO_STACK=1` in the agent-run drop-in turns it off.
 - Plan worker runs are never picked by the agent lanes
   (`agentjob.PlanWorkerOwned`): jobs tagged `plan-worker` (dashboard plan
   uploads) or whose instructions are a planworker.Job JSON with a

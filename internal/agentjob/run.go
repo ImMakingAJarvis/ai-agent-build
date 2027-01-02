@@ -181,6 +181,9 @@ type Runner struct {
 	TreeGet     func(jobID string) (string, error)
 	TreeFinish  func(jobID string) (string, error)
 	TreeRelease func(jobID string) error
+	// OpenPRs maps the head branch of every open PR to its URL, for stacking
+	// a job on its unmerged dependencies (stack.go). nil asks gh.
+	OpenPRs func(ctx context.Context, dir string) (map[string]string, error)
 	// MainlineDir is the live checkout tree notes are copied back into
 	// before release (default DefaultMainlineDir).
 	MainlineDir string
@@ -1168,7 +1171,7 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 
 	prompt := r.Prompt(j, driver, note)
 	if treeDir != "" {
-		prompt = withTreeNote(prompt, treeDir, id)
+		prompt = withRoundNote(withTreeNote(prompt, treeDir, id), r.stackTree(j, treeDir))
 	}
 	effort := queue.CanonicalEffort(j.ReasoningEffort, "coding")
 	cmdf := r.Command
