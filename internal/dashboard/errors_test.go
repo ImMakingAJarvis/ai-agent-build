@@ -138,3 +138,43 @@ func TestErrorsPageNoQuotaBanner(t *testing.T) {
 		t.Errorf("banner shown without a quota failure:\n%s", body)
 	}
 }
+
+func TestErrorsPageNormalisesLoopbackErrorTextAndEscapes(t *testing.T) {
+	s, _ := newImprovementsServer(t)
+	st := jobStore(t, s)
+	if _, err := st.Ingest(agentjob.Spec{ID: "job-a", Title: "job-a", Instructions: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	fix, _, err := errq.Submit(st, settings.Default(), errq.Report{
+		SourceJob: "job-a", Source: "worker",
+		Error: "API Error: http://localhost:11434/v1 <b>boom</b> & more",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := "fix 127.0.0.1:11434 <script>alert(1)</script>"
+	if err := st.SetStatus(fix, agentjob.State{Status: agentjob.Done, Summary: notes}); err != nil {
+		t.Fatal(err)
+	}
+	if err := errq.Resolve(st, fix); err != nil {
+		t.Fatal(err)
+	}
+	body := errorsPageBody(t, s)
+	for _, raw := range []string{"localhost", "127.0.0.1"} {
+		if strings.Contains(body, raw) {
+			t.Errorf("page still renders raw loopback address %q:\n%s", raw, body)
+		}
+	}
+	for _, want := range []string{
+		"historical loopback engine endpoint (port 11434)",
+		"&lt;b&gt;boom&lt;/b&gt; &amp; more",
+		"&lt;script&gt;alert(1)&lt;/script&gt;",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page missing escaped/normalised text %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "<script>alert(1)</script>") {
+		t.Errorf("recorded markup was rendered as HTML")
+	}
+}

@@ -86,10 +86,10 @@ func TestHistoryStorePerUser(t *testing.T) {
 	hs := newHistoryStore()
 	hs.Append(users.DefaultOwner, "q1", "a1")
 	hs.Append("alice", "q2", "a2")
-	if n := hs.Recent(users.DefaultOwner); len(n) != 2 || n[0] != "q1" || n[1] != "a1" {
+	if n := hs.Recent(users.DefaultOwner); len(n) != 2 || n[0].Content != "q1" || n[1].Content != "a1" {
 		t.Errorf("owner history = %v", n)
 	}
-	if a := hs.Recent("alice"); len(a) != 2 || a[0] != "q2" {
+	if a := hs.Recent("alice"); len(a) != 2 || a[0].Content != "q2" {
 		t.Errorf("alice history = %v", a)
 	}
 	if e := hs.Recent("bob"); len(e) != 0 {

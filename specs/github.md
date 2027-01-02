@@ -44,7 +44,8 @@ Where every change lands as a PR. The agent authenticates as a GitHub App
 ## Deploy
 
 Not deployed from this repo. Reel and its CI live in `ImMakingAJarvis/Reel`.
-Two CI gates, both on `pull_request` into main:
+Two CI gates, on `pull_request` into main and on pushes to `main` (the
+review broker needs main's CI state before it merges):
 
 - `.github/workflows/go-ci.yml` — the root module (`internal/`, `cmd/`,
   `specs/`): `go build ./...`, `go vet ./...`, `go test ./...`, including the

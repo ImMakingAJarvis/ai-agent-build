@@ -19,6 +19,8 @@ depends_on:
     why: "records results and wakes waiting jobs in the store"
   - to: discord
     why: "notify listeners"
+  - to: github-poller
+    why: "its github.pull_request events: a merge wakes the job that asked for it"
   - to: plane-bridge
     why: "yield/wake comments on board-mapped jobs, queued in the board outbox (ELR-69) that the bridge delivers"
   - to: postgres
@@ -39,6 +41,15 @@ is only a fallback when the job carries no deadline, and its
 notify-on-timeout action only applies when the listener exists.
 Resubscribes after a broker restart.
 
+**PR merges settle job questions.** The switchboard also consumes
+`question.merges`, a durable queue bound to `github.pull_request` on the
+`events` exchange (published by github-poller, one poll a minute). When a PR
+merges, every open `jarvis-jobs ask` question that waits for it is settled
+and its job woken with its continuation, as an owner reply would do
+(`agentjob.Store.PRMerged`). The question file holds what each job waits
+for, so a reply leaves no listener behind. Events of other kinds are acked
+and dropped.
+
 ## Interfaces
 
 - Listener records are created by `jarvis-mq listen` / `ask --wake`.
@@ -58,7 +69,8 @@ Resubscribes after a broker restart.
 
 ## Verify live
 
-    docker logs --tail 20 jarvis-switchboard
+    docker logs --tail 20 jarvis-switchboard    # "PR #N merged: woke job ..."
+    # RabbitMQ management UI: question.merges exists and stays near 0 messages
     jarvis-mq listeners
     bash scripts/e2e-cap-echo.sh          # full submit → yield → wake gate
 

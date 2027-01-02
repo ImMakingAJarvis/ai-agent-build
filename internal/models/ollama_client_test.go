@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,10 +16,10 @@ import (
 // internal/slots already do.
 func TestNewClientEngineURLPrecedence(t *testing.T) {
 	cases := []struct {
-		name       string
-		engineURL  string
-		ollamaURL  string
-		wantBase   string
+		name      string
+		engineURL string
+		ollamaURL string
+		wantBase  string
 	}{
 		{"engine wins over ollama", "http://engine:11434", "http://other:9", "http://engine:11434"},
 		{"ollama when no engine", "", "http://other:9", "http://other:9"},
@@ -214,5 +215,35 @@ func TestIsOllama(t *testing.T) {
 	}
 	if testClient("http://127.0.0.1:1").IsOllama() { // dead engine
 		t.Error("IsOllama on a dead engine = true, want false")
+	}
+}
+
+func TestTokenize(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/tokenize" {
+			t.Errorf("path = %q, want /v1/tokenize", r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer test-key" {
+			t.Errorf("authorization = %q", got)
+		}
+		var req TokenizeRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if req.Content != "hello world" {
+			t.Errorf("content = %q", req.Content)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"count":2,"tokens":[35909,7451]}`)
+	}))
+	defer ts.Close()
+	client := testClient(ts.URL)
+	client.authKey = "test-key"
+	n, err := client.Tokenize("hello world")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Errorf("token count = %d, want 2", n)
 	}
 }

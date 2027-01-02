@@ -138,14 +138,14 @@ td.error { overflow-wrap:anywhere; }
         {text: f.title || f.id},
         {text: when(f.finished), cls: 'nowrap'},
         {text: String(f.tasks), cls: 'nowrap'},
-        f.status === 'failed' ? {text: 'failed: ' + (f.error || 'no error text'), cls: 'error'} : {text: 'done', cls: 'done'}
+        f.status === 'failed' ? {text: 'failed: ' + (f.error || 'no error text'), cls: 'error'} : {text: f.status, cls: f.status === 'done' ? 'done' : ''}
       ];
     }), 'No finished plans yet.');
     var trs = box.querySelectorAll('tr');
     for (var i = 1; i < trs.length; i++) {
       var td = trs[i].cells[0], f = rows[i - 1], a = document.createElement('a');
       a.className = 'plan';
-      a.href = '/planning/plans/' + encodeURIComponent(f.id);
+      a.href = f.link;
       a.textContent = f.title || f.id;
       td.textContent = '';
       td.appendChild(a);

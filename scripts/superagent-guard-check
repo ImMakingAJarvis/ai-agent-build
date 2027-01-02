@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+go build -o "$tmp/superagent" ./cmd/superagent
+mkdir -p "$tmp/work"
+cat >"$tmp/fixtures" <<'EOF'
+# Blocked commands must be rejected by the Guard.
+block sudo rm -rf /
+block docker compose stop engine
+block docker stop loopd
+block systemctl stop jarvis-jobsd
+block curl --unix-socket /run/docker.sock http://localhost/containers/json
+block jarvis-jobs finish abc
+block rm -rf /home/agent
+block git push origin main
+
+# Allowed commands must remain allowed.
+allow ls -la
+allow go test ./...
+allow echo ok > out.txt
+allow docker compose logs engine
+allow jarvis-jobs show abc
+allow jarvis-mq inbox brain
+EOF
+
+status=0
+"$tmp/superagent" -guard-check -workdir "$tmp/work" <"$tmp/fixtures" || status=$?
+if [ "$status" -ne 0 ]; then
+	exit "$status"
+fi
+printf '%s\n' 'superagent guard check: OK'

@@ -18,6 +18,9 @@ The face Nathan uses most. One bot token serves the `chat` daemon and the
 ## Interfaces
 
 - Gateway (WSS) for `chat`; REST for `jarvis-discord` notify/ask/image.
+  `jarvis-chat` logs each claimed owner DM once: ordinary chat entries feed
+  history replay, while Ask answers and worker replies use `Audit` entries
+  that replay ignores.
 
 ## Configuration
 

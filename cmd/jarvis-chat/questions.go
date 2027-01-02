@@ -81,8 +81,11 @@ func syncQuestions(ctx context.Context, st *agentjob.Store, botFor func(owner st
 		case st.IsOpen(q):
 			if q.MsgID == "" {
 				page := strings.TrimRight(os.Getenv("DASHBOARD_URL"), "/") + "/waiting"
-				id, err := bot.Send(cctx, questionText(q, "🔴 **NEEDS-REPLY "+q.ID+"**")+
-					"\n\n↩️ Use Discord's **Reply** on this message, or answer at "+page)
+				how := "\n\n↩️ Use Discord's **Reply** on this message, or answer at " + page
+				if list := q.PRList(); list != "" {
+					how += "\n🔀 Or just merge " + list + ": the job then carries on by itself."
+				}
+				id, err := bot.Send(cctx, questionText(q, "🔴 **NEEDS-REPLY "+q.ID+"**")+how)
 				if err != nil {
 					log.Printf("jarvis-chat: ask %s: %v", q.ID, err)
 					break

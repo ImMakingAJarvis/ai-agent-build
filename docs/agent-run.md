@@ -186,7 +186,8 @@ Install: `sudo bash scripts/install_agent_run.sh` from a checkout of this repo.
 
 Every claude round runs in its own git worktree under
 `/var/lib/jarvis/trees/ai-agent-build/<job-id>` (branch
-`jarvis/<job-id>`, created from `origin/main` by the `jarvis-worktree`
+`jarvis/<job-id>`, created from `origin/main` plus the open PRs of the jobs
+it depends on (specs/jarvis-jobs.md, "Stacked trees") by the `jarvis-worktree`
 CLI — docs/shared-mainline-workers.md). Concurrent rounds never share a
 checkout; the live checkout `/home/agent/ai-agent-build` stays the notes
 and reference copy.

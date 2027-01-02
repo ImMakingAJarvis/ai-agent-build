@@ -40,7 +40,7 @@ func TestChatUsesSlotWhenConfigured(t *testing.T) {
 	a := New(Config{Model: "m", ChatSlot: 1})
 	a.SetOllamaClient(fake)
 
-	out, err := a.Chat(context.Background(), "sys", []string{"u", "a"}, "hello")
+	out, err := a.Chat(context.Background(), "sys", []HistoryEntry{{Role: "user", Content: "u"}, {Role: "assistant", Content: "a"}}, "hello")
 	if err != nil {
 		t.Fatalf("Chat: %v", err)
 	}

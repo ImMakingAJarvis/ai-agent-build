@@ -101,3 +101,95 @@ func TestFixOpen(t *testing.T) {
 		t.Error("FixOpen is true for done PR 9 while PR 10 is open")
 	}
 }
+
+func TestFixOpenStatusMatrix(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status string
+		want   bool
+	}{
+		{"ready", agentjob.Ready, true},
+		{"parked", agentjob.Parked, true},
+		{"waiting", agentjob.Waiting, true},
+		{"failed", agentjob.Failed, false},
+		{"done", agentjob.Done, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := agentjob.Open(t.TempDir())
+			if err != nil {
+				t.Fatalf("open job store: %v", err)
+			}
+			in := FixInput{PR: 21, Round: 1, Branch: "review/status", Repo: "o/r", Findings: []string{"F1"}}
+			if added, err := FileFix(store, in, "local"); err != nil || !added {
+				t.Fatalf("FileFix: added=%v err=%v", added, err)
+			}
+			if err := store.SetStatus(FixJobID(in.PR, in.Round), agentjob.State{Status: tc.status}); err != nil {
+				t.Fatalf("set status %s: %v", tc.status, err)
+			}
+			if got := FixOpen(store, in.PR); got != tc.want {
+				t.Errorf("FixOpen with status %s = %v, want %v", tc.status, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFixJobRounds(t *testing.T) {
+	store, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open job store: %v", err)
+	}
+	inputs := []FixInput{
+		{PR: 41, Round: 1, Branch: "review/rounds", Repo: "o/r", Findings: []string{"F1"}},
+		{PR: 41, Round: 2, Branch: "review/rounds", Repo: "o/r", Findings: []string{"F1", "F2"}},
+		{PR: 42, Round: 1, Branch: "review/other", Repo: "o/r", Findings: []string{"F1"}},
+	}
+	for _, in := range inputs {
+		if added, err := FileFix(store, in, "local"); err != nil || !added {
+			t.Fatalf("FileFix %s: added=%v err=%v", FixJobID(in.PR, in.Round), added, err)
+		}
+	}
+	if added, err := FileFix(store, inputs[0], "local"); err != nil || added {
+		t.Fatalf("repeat FileFix: added=%v err=%v, want no duplicate", added, err)
+	}
+
+	jobs, err := store.List()
+	if err != nil {
+		t.Fatalf("list jobs: %v", err)
+	}
+	got := map[string]bool{}
+	for _, job := range jobs {
+		if strings.HasPrefix(job.ID, fixPrefix) {
+			got[job.ID] = true
+		}
+	}
+	for _, id := range []string{"rvfix-41-r1", "rvfix-41-r2", "rvfix-42-r1"} {
+		if !got[id] {
+			t.Errorf("missing fix job %s; jobs = %v", id, got)
+		}
+	}
+	if len(got) != len(inputs) {
+		t.Errorf("fix job count = %d, want %d: %v", len(got), len(inputs), got)
+	}
+
+	if err := store.SetStatus("rvfix-41-r1", agentjob.State{Status: agentjob.Done}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetStatus("rvfix-41-r2", agentjob.State{Status: agentjob.Failed}); err != nil {
+		t.Fatal(err)
+	}
+	if FixOpen(store, 41) {
+		t.Error("FixOpen is true after both PR 41 fix rounds are closed")
+	}
+	if err := store.SetStatus("rvfix-41-r2", agentjob.State{Status: agentjob.Parked}); err != nil {
+		t.Fatal(err)
+	}
+	if !FixOpen(store, 41) {
+		t.Error("FixOpen is false with a parked later-round fix job")
+	}
+	if err := store.SetStatus("rvfix-41-r2", agentjob.State{Status: agentjob.Waiting}); err != nil {
+		t.Fatal(err)
+	}
+	if !FixOpen(store, 41) {
+		t.Error("FixOpen is false with a waiting later-round fix job")
+	}
+}
