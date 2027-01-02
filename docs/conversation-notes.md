@@ -13,15 +13,18 @@ two note streams, both under `notes/conversations/` in this repo.
    open. The standing instruction lives in `CLAUDE.md`, which Claude Code
    loads at the start of every session in this repo.
 2. **Discord / voice** — `notes/conversations/discord-YYYY-MM-DD.md`
-   (gitignored; verbatim and chatty). `jarvis-chat` appends every exchange
-   (`[timestamp] Nathan: …` / `[timestamp] Jarvis: …`) right after it
-   updates its in-memory history. The in-memory history is only the last
-   10 turns, so without this log Discord conversations were lost on every
-   service restart.
+   (gitignored; verbatim and chatty). `jarvis-chat` appends every claimed
+   owner DM. Ordinary chat messages use `Nathan:`/`Jarvis:` entries and are
+   written before classification; commands, Ask answers and worker replies
+   use `Audit` entries. On startup the chatbot replays only the chat entries
+   into per-user history, retaining a rolling suffix of at least 10,000
+   engine tokens (configurable with `JARVIS_CHAT_HISTORY_TOKENS`). The log
+   itself is unbounded, so restarts do not erase the conversation.
 
 The agent reads the Discord logs when it needs context from earlier talks
 and writes distilled takeaways into its own agent notes — it does not
-copy the verbatim log into git.
+copy the verbatim log into git. `Audit` lines are an audit trail, not chat
+history.
 
 ## The Stop hook (enforcement)
 

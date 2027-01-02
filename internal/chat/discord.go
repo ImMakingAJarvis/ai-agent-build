@@ -55,6 +55,11 @@ type Config struct {
 	// older ones are counted and reported, never executed. Zero means
 	// DefaultCatchUpWindow.
 	CatchUpWindow time.Duration
+	// AuditHook, when non-nil, logs owner DMs that bypass the chatbot message
+	// hook (Ask answers and worker replies). The hook is bound to the bot's
+	// user by the jarvis-chat hub; ordinary chat messages are logged by the
+	// chat handler so they can enter its history.
+	AuditHook func(Incoming)
 }
 
 type Discord struct {
@@ -284,7 +289,12 @@ func (d *Discord) onMessage(s *discordgo.Session, m *discordgo.MessageCreate) {
 	// A live DM is handled too, so the cursor follows it: see markHandled.
 	d.markHandled(m.ID)
 
+	inc := Incoming{ChannelID: m.ChannelID, MessageID: m.ID, Content: m.Content}
+
 	if d.routeAnswer(s, m) {
+		if d.cfg.AuditHook != nil {
+			d.cfg.AuditHook(inc)
+		}
 		return
 	}
 
@@ -304,11 +314,13 @@ func (d *Discord) onMessage(s *discordgo.Session, m *discordgo.MessageCreate) {
 	d.mu.Unlock()
 
 	if target != nil && deliver(target, m.Content) {
+		if d.cfg.AuditHook != nil {
+			d.cfg.AuditHook(inc)
+		}
 		s.MessageReactionAdd(m.ChannelID, m.ID, "✅")
 		return
 	}
 
-	inc := Incoming{ChannelID: m.ChannelID, MessageID: m.ID, Content: m.Content}
 	d.attachReply(s, m, &inc)
 	attachFirstImage(m, &inc)
 
@@ -318,6 +330,9 @@ func (d *Discord) onMessage(s *discordgo.Session, m *discordgo.MessageCreate) {
 	// message hook, so no chat handler can answer it or schedule a job
 	// from it.
 	if inc.ReplyToBot {
+		if d.cfg.AuditHook != nil {
+			d.cfg.AuditHook(inc)
+		}
 		d.handleWorkerReply(s, m, &inc)
 		return
 	}

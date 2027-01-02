@@ -92,9 +92,34 @@ func writeJSON(dir, name string, value any) error {
 	return writeFile(dir, name, b)
 }
 
+// writeFile replaces name atomically: a complete temporary file in dir is
+// renamed into place, so a reader sees either the old or new complete contents.
 func writeFile(dir, name string, data []byte) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, name), data, 0o644)
+	tmp, err := os.CreateTemp(dir, name+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // no-op after a successful rename
+
+	n, err := tmp.Write(data)
+	if err != nil {
+		tmp.Close()
+		return err
+	}
+	if n != len(data) {
+		tmp.Close()
+		return fmt.Errorf("reviewround: short write to %s", name)
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, filepath.Join(dir, name))
 }

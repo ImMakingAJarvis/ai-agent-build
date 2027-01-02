@@ -37,6 +37,7 @@ type Comment struct {
 // OpenPR is the slice of a pull request the review bot needs.
 type OpenPR struct {
 	Number  int
+	Title   string
 	Draft   bool
 	Author  string
 	HeadSHA string
@@ -192,8 +193,9 @@ func foldComments(comments []Comment) string {
 
 // ghPR is the wire shape of a pull request entry.
 type ghPR struct {
-	Number int  `json:"number"`
-	Draft  bool `json:"draft"`
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	Draft  bool   `json:"draft"`
 	User   struct {
 		Login string `json:"login"`
 	} `json:"user"`
@@ -228,6 +230,7 @@ func (c Client) ListOpenPRs(ctx context.Context) ([]OpenPR, error) {
 	for _, g := range wire {
 		op := OpenPR{
 			Number:  g.Number,
+			Title:   g.Title,
 			Draft:   g.Draft,
 			Author:  g.User.Login,
 			HeadSHA: g.Head.SHA,

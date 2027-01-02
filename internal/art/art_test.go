@@ -88,6 +88,54 @@ func TestGenerateSuccess(t *testing.T) {
 	}
 }
 
+func TestGenerateOptions(t *testing.T) {
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		gotBody = map[string]any{}
+		_ = json.Unmarshal(b, &gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"path":"/tmp/a.png","width":1024,"height":576,"seed":7,"steps":4,"seconds":3}`))
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	c := NewWithURL(srv.URL)
+	if _, err := c.Generate(ctx, "a cat", "16x9"); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if _, has := gotBody["model"]; has {
+		t.Errorf("Generate must not send model: %v", gotBody)
+	}
+	if _, has := gotBody["seed"]; has {
+		t.Errorf("Generate must not send seed: %v", gotBody)
+	}
+
+	if _, err := c.GenerateWith(ctx, "a cat", "16x9", Options{Model: "klein", Seed: 42}, nil); err != nil {
+		t.Fatalf("GenerateWith: %v", err)
+	}
+	if gotBody["model"] != "klein" {
+		t.Errorf("body model = %v, want klein", gotBody["model"])
+	}
+	if gotBody["seed"] != float64(42) {
+		t.Errorf("body seed = %v, want 42", gotBody["seed"])
+	}
+
+	var invalidRequests int
+	invalidSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		invalidRequests++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer invalidSrv.Close()
+	_, err := NewWithURL(invalidSrv.URL).GenerateWith(ctx, "a cat", "16x9", Options{Model: "nope"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "model") {
+		t.Errorf("invalid model error = %v, want an error mentioning model", err)
+	}
+	if invalidRequests != 0 {
+		t.Errorf("invalid model made %d HTTP requests, want 0", invalidRequests)
+	}
+}
+
 func TestGenerateSendsSize(t *testing.T) {
 	var gotBody map[string]string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
