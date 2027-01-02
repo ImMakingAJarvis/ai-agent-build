@@ -764,6 +764,42 @@ the next page load; it becomes selectable once `config/models.yaml` has it.
   one generic JS renderer per field type — so a new plugin needs no
   dashboard change; with the host unreachable the section is one banner
   line and no switches.
+### Elements episode API (owner only)
+
+The elements routes are all wrapped in `requireOwner`:
+
+- `GET /api/elements` reads episode folders directly from `ELEMENTS_DIR` and
+  returns a slug-sorted JSON array, even when the elements HTTP service is down.
+  Each entry has `slug`, `title`, `duration_s`, `published`, `stages`, `flags`,
+  `script`, `facts`, `credits`, and `voices`. `stages` always contains the nine
+  stages in service order (`research`, `script`, `storyboard`, `references`,
+  `voice`, `images`, `animate`, `assemble`, `publish`), each as
+  `{"name":...,"state":...,"error":...}`. The four metadata arrays and
+  `voices` are empty arrays, never `null`, when their files or directory are
+  missing. `published.json` supplies `published` (`ready`) and `duration_s`;
+  legacy values in `state.json` are the fallback. `voices` lists the generated
+  `voice-1.wav` .. `voice-3.wav` candidates as
+  `{"candidate":N,"file":"voice-N.wav","in_use":true|false}`; `in_use` means
+  the candidate's bytes are the currently selected `claudia.wav`.
+- `POST /api/elements/{slug}/run` proxies to
+  `POST <ELEMENTS_URL>/episodes/{slug}/run`; `POST
+  /api/elements/{slug}/stages/{stage}/redo` proxies to
+  `POST <ELEMENTS_URL>/episodes/{slug}/stages/{stage}/redo`. Both use a 15 s
+  timeout and pass through the service status and body. An unreachable service
+  returns 502 `{"error":"elements service unreachable: ..."}`. Slugs must
+  match `^[a-z0-9-]+$`; redo stages must be one of the nine names.
+- `GET /api/elements/{slug}/file/{path...}` serves a regular file below the
+  episode folder through `http.ServeContent`, including `Accept-Ranges: bytes`
+  and HTTP range responses. Every path segment must match
+  `^[A-Za-z0-9._-]+$` and cannot be `.` or `..`; invalid slugs, empty paths,
+  literal or encoded traversal, and paths escaping the episode folder return
+  400/404 as appropriate. Missing files return 404.
+- `POST /api/elements/{slug}/voices/choose` decodes `{"candidate":N}` for
+  N=1..3, atomically copies `voices/claudia/voice-N.wav` over
+  `voices/claudia/claudia.wav` through a temporary file and rename, and returns
+  `{"in_use":N}`. An out-of-range candidate returns 400; a missing candidate
+  returns 404.
+
 ### The MCP endpoint (`POST /mcp`, card jmc-5)
 
 One route, registered **outside** `requireLogin`: an MCP client is a program
@@ -1012,6 +1048,12 @@ client sends), so a token minted before the prefix existed keeps working.
   the plugin host the `/api/plugins` proxy and the plugin settings PUT
   validate against. Unset or unreachable → 502 and the /settings Plugins
   banner; nothing else degrades.
+- `ELEMENTS_DIR` selects the episode and shared Claudia voice root for the
+  owner-only elements API; default `~/.local/share/jarvis/elements`. The
+  dashboard's existing Jarvis data mount makes this path available in the
+  container. `ELEMENTS_URL` selects the elements service base for run/redo
+  proxying; default `http://127.0.0.1:8091` for a host run, and deployments
+  should set the compose-network service URL.
 - `JARVIS_GRAFANA_URL` (default
   `http://111.1.2.27:3000/d/home-ai-dashboard`) — the shared nav's
   **Metrics** link target (the Grafana dashboard; new tab). Only set it
@@ -1094,6 +1136,13 @@ no-JS fallback.
   `~/.local/state/jarvis` (swap-window state, logs), read-only the notes
   tree at `NOTES_DIR` and the deploy tree's `config/` (the model registry
   for settings validation).
+
+- The elements API reads `state.json`, `published.json`, `flags.json`,
+  `script.json`, `facts.json`, and `credits.json` below each episode folder,
+  plus the shared `voices/claudia/` candidates. Voice selection is its only
+  write: a temporary `.claudia-*.tmp` file in that directory is renamed over
+  `claudia.wav`; episode files and the elements service's own state are not
+  modified by the dashboard.
 
 ## Deploy
 
@@ -1202,6 +1251,11 @@ slot cubes (mv-7):
     curl -s http://111.1.2.27:8080/users | grep -c 'type="password"'
     curl -s http://111.1.2.27:8080/users | grep -c 'discord.com/developers/applications'
     curl -s http://111.1.2.27:8080/api/users | head -c 200
+
+# the owner-only elements list and, for an existing episode, a ranged file
+curl -s http://111.1.2.27:8080/api/elements | head -c 300
+curl -s -H 'Range: bytes=0-9' -o /dev/null -w '%{http_code}\n' \
+  http://111.1.2.27:8080/api/elements/<slug>/file/poster.jpg
 
 Open the changed page from another device on the LAN — the browser must
 prompt for the login and accept it.
@@ -1327,6 +1381,13 @@ binary on a spare port with the switch on and a fake Discord (the
   `/jobs/{id}` renders without the transcript block. The Round notes block
   reads the job's files only and is unaffected; the transcript contents are
   never read or served from the dashboard either way.
+
+- The elements API rejects invalid slugs and unknown redo stages before any
+  proxy or filesystem operation. File paths are checked segment by segment;
+  literal and percent-encoded `..` traversal both return 400 before ServeMux
+  can clean the URL, and a symlink cannot escape the episode root. A missing
+  episode file or voice candidate returns 404, while an unreachable elements
+  service returns 502 with the `elements service unreachable:` error.
 
 ## Waiting page
 

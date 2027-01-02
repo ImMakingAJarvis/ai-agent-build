@@ -855,6 +855,15 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("GET /api/plugins", s.requireOwner(s.handlePluginsProxy))
 	mux.Handle("PUT /api/settings/plugins/{id}", s.requireOwner(s.handlePluginConfigPut))
 
+	// Elements episode API (owner only): list the shared episode store,
+	// proxy run/redo to the elements service, serve episode files, and
+	// choose Claudia's generated voice.
+	mux.Handle("GET /api/elements", s.requireOwner(s.handleElementsList))
+	mux.Handle("POST /api/elements/{slug}/run", s.requireOwner(s.handleElementsRun))
+	mux.Handle("POST /api/elements/{slug}/stages/{stage}/redo", s.requireOwner(s.handleElementsRedo))
+	mux.Handle("GET /api/elements/{slug}/file/{path...}", s.requireOwner(s.handleElementsFile))
+	mux.Handle("POST /api/elements/{slug}/voices/choose", s.requireOwner(s.handleElementsVoiceChoose))
+
 	// Photo pipeline for the gallery page (the art service's page, on its
 	// own origin): expand a basic prompt with the thinking mind, and queue
 	// a photo job (with an optional uploaded reference image).
@@ -862,7 +871,18 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/photo/jobs", s.handlePhotoJobs)
 	mux.HandleFunc("OPTIONS /api/photo/assist", s.handlePhotoAssist)
 	mux.HandleFunc("OPTIONS /api/photo/jobs", s.handlePhotoJobs)
-	return mux
+	// ServeMux cleans . and .. before routing. Check elements file paths
+	// first so both literal and encoded traversal answer 400, while the
+	// owner gate still decides whether the caller may see the error.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if invalidElementsRequestPath(r) {
+			s.requireOwner(func(w http.ResponseWriter, r *http.Request) {
+				respondJSONStatus(w, map[string]string{"error": "invalid elements path"}, http.StatusBadRequest)
+			}).ServeHTTP(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 // handleSettingsGet serves the plan-flow defaults (pf-1). A missing
