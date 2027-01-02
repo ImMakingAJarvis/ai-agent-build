@@ -31,6 +31,13 @@ than a long-running service.
 - A matching `queue.Result` is acked and returned; non-OK statuses are
   returned to the caller for stage-level handling.
 
+## Style checks
+
+- The fixed `artStyle` constant is: `Cute storybook illustration, soft rounded shapes, thick clean outlines, gentle pastel colours, warm light, simple uncluttered background. All people are small rounded figures with smooth lavender skin, a round head, two black dot eyes and a small smile, with no nose and no other facial features. No text, no letters, no watermark.`
+- `StylePrefix` returns that constant; `StylePrompt` returns the constant, a newline, and the trimmed scene prompt.
+- `CheckPrompt` rejects case-insensitive whole-word or clear-stem mentions of race, ethnicity, nationality, skin colour or tone, and facial features. The banned terms are `race`, `racial`, `ethnic`, `ethnicity`, `asian`, `african`, `caucasian`, `european`, `hispanic`, `latino`, `black`, `white skin`, `brown skin`, `dark skin`, `pale skin`, `fair skin`, `light skin`, `skin tone`, `complexion`, `beard`, `moustache`, `mustache`, `nose`, `eyebrows`, `eyelashes`, `lips`, `cheekbones`, `wrinkles`, `freckles`, and `tattoo`. `white`, `grey`, and `plum` are allowed for hair; only a colour immediately describing skin is rejected.
+- `ImageReport` and `CheckImageReport` validate lavender skin, simple dot-eye-and-smile faces, absence of text or letters, and presence of every listed scene object.
+
 ## Configuration
 
 - `ELEMENTS_DIR` overrides the episode root; otherwise `$HOME/.local/share/jarvis/elements` is used.
@@ -51,8 +58,8 @@ service to restart.
 
 ## Verify live
 
-Run `go test ./cmd/elements/ -run TestRunner` and
-`go test ./cmd/elements/ -run TestCaps`, then `go build ./...`. The capability
+Run `go test ./cmd/elements/ -run TestStyle`, `go test ./cmd/elements/ -run TestRunner`,
+and `go test ./cmd/elements/ -run TestCaps`, then `go build ./...`. The capability
 client tests use a fake broker and do not require RabbitMQ.
 
 ## Failure modes
