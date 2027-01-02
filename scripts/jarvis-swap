@@ -1046,8 +1046,10 @@ cmd_in() {
       docker stop jarvis-moshi >/dev/null 2>&1 || true
       docker stop jarvis-voicechat >/dev/null 2>&1 || true
       docker stop "$PLANNER_CT" >/dev/null 2>&1 || true
+      # The window's GPU tenants go with the window, however it closes: art left answering /health next to a loaded brain is what made the 2026-12-25 window unopenable.
+      (cd "$REPO" && docker compose stop art bench) || log "WARNING: docker compose stop art bench failed"
     else
-      log "[DRY-RUN] would run: jarvis-watchdog maintain off"
+      log "[DRY-RUN] would run: jarvis-watchdog maintain off; docker compose stop art bench; docker stop jarvis-engine-voice; docker stop jarvis-moshi; docker stop jarvis-voicechat"
     fi
   else
     # 1. Close the failsafe first: from here on the watchdog may restart the
