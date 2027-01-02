@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -225,5 +226,92 @@ func TestRefsFromInput(t *testing.T) {
 	}
 	if got := refsFromInput("not-a-list"); got != nil {
 		t.Fatalf("string: %v", got)
+	}
+}
+
+func TestModelSeedInputs(t *testing.T) {
+	tests := []struct {
+		name      string
+		input     map[string]any
+		wantModel any
+		wantSeed  any
+		wantError bool
+	}{
+		{name: "absent", input: map[string]any{"prompt": "a cat"}},
+		{
+			name:      "model and seed",
+			input:     map[string]any{"prompt": "a cat", "size": "16x9", "model": "klein", "seed": 42},
+			wantModel: "klein",
+			wantSeed:  float64(42),
+		},
+		{
+			name:      "unknown model",
+			input:     map[string]any{"prompt": "a cat", "model": "midjourney"},
+			wantError: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotBody map[string]any
+			generateCalls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/health":
+					w.Header().Set("Content-Type", "application/json")
+					w.Write([]byte(`{"loaded":true,"status":"ok","error":""}`))
+				case r.URL.Path == "/generate":
+					generateCalls++
+					if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+						http.Error(w, err.Error(), http.StatusBadRequest)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					json.NewEncoder(w).Encode(&art.Image{
+						Path: "/o/img-1.png", Width: 1024, Height: 576,
+						Seed: 42, Steps: 9, Seconds: 21.5,
+					})
+				case r.URL.Path == "/img/img-1.png":
+					w.Write([]byte{0x89, 'P', 'N', 'G'})
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			h := handler{art: art.NewWithURL(srv.URL), artWait: time.Minute}
+			req := queue.Message{
+				Capability: capability, CorrelationID: "model-seed",
+				Input: tt.input, OutDir: t.TempDir(),
+			}
+			_, err := h.Handle(context.Background(), req)
+			if tt.wantError {
+				if err == nil || !strings.Contains(err.Error(), "model") {
+					t.Fatalf("error = %v, want one containing model", err)
+				}
+				if generateCalls != 0 {
+					t.Fatalf("art service received %d /generate calls, want 0", generateCalls)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Handle: %v", err)
+			}
+			if generateCalls != 1 {
+				t.Fatalf("art service received %d /generate calls, want 1", generateCalls)
+			}
+			if tt.wantModel == nil {
+				if _, ok := gotBody["model"]; ok {
+					t.Errorf("model = %v, want key absent", gotBody["model"])
+				}
+			} else if gotBody["model"] != tt.wantModel {
+				t.Errorf("model = %v, want %v", gotBody["model"], tt.wantModel)
+			}
+			if tt.wantSeed == nil {
+				if _, ok := gotBody["seed"]; ok {
+					t.Errorf("seed = %v, want key absent", gotBody["seed"])
+				}
+			} else if gotBody["seed"] != tt.wantSeed {
+				t.Errorf("seed = %v, want %v", gotBody["seed"], tt.wantSeed)
+			}
+		})
 	}
 }
